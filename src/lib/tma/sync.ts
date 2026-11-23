@@ -5,12 +5,32 @@
 
 interface OfflineSyncItem {
   id: string;
-  type: "workout" | "trainee";
+  type: "workout" | "trainee" | "measurement";
   payload: any;
   timestamp: number;
 }
 
 const QUEUE_KEY = "smt_offline_sync_queue_v1";
+const SYNCED_WORKOUTS_KEY = "smt_synced_workouts_cache_v2";
+
+export function getSyncedWorkoutsCache(): Record<number, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(SYNCED_WORKOUTS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function markWorkoutSynced(workoutNumber: number, tonnageKg: number) {
+  if (typeof window === "undefined") return;
+  try {
+    const cache = getSyncedWorkoutsCache();
+    cache[workoutNumber] = tonnageKg;
+    localStorage.setItem(SYNCED_WORKOUTS_KEY, JSON.stringify(cache));
+  } catch {}
+}
 
 function getOfflineQueue(): OfflineSyncItem[] {
   if (typeof window === "undefined") return [];
@@ -29,7 +49,7 @@ function saveOfflineQueue(queue: OfflineSyncItem[]) {
   } catch {}
 }
 
-export function queueOfflineSync(type: "workout" | "trainee", payload: any) {
+export function queueOfflineSync(type: "workout" | "trainee" | "measurement", payload: any) {
   const queue = getOfflineQueue();
   queue.push({
     id: `queue-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -178,6 +198,7 @@ export async function syncWorkout(payload: SyncWorkoutPayload): Promise<boolean>
     try {
       const res = await callTelegramServerless("saveWorkout", serverlessPayload);
       if (res && (res.ok || res.savedAt || res.success || res.totalWorkouts)) {
+        markWorkoutSynced(payload.workoutNumber, payload.tonnageKg || 0);
         return true;
       }
     } catch (err) {
@@ -299,6 +320,42 @@ export async function syncTraineeTransfer(payload: SyncTransferPayload): Promise
   }
 }
 
+export interface SyncMeasurementPayload {
+  weightKg: number;
+  waistCm?: number;
+  bicepsCm?: number;
+  chestCm?: number;
+  thighCm?: number;
+  hipsCm?: number;
+  notes?: string;
+  date?: string;
+  telegramId?: number;
+  name?: string;
+  username?: string;
+}
+
+/**
+ * Synchronize body measurement with Telegram Serverless SQLite
+ */
+export async function syncMeasurement(payload: SyncMeasurementPayload): Promise<boolean> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    queueOfflineSync("measurement", payload);
+    return true;
+  }
+
+  try {
+    const res = await callTelegramServerless("saveMeasurement", payload);
+    if (res && (res.ok || res.success)) {
+      return true;
+    }
+  } catch (err) {
+    console.warn("[TMA Sync] Serverless saveMeasurement error:", err);
+  }
+
+  queueOfflineSync("measurement", payload);
+  return true;
+}
+
 /**
  * Flushes all pending offline queue items when connection restores
  */
@@ -315,6 +372,8 @@ export async function flushOfflineQueue(): Promise<void> {
         await syncWorkout(item.payload);
       } else if (item.type === "trainee") {
         await syncTrainee(item.payload);
+      } else if (item.type === "measurement") {
+        await syncMeasurement(item.payload);
       }
     } catch {
       remaining.push(item);
@@ -326,7 +385,7 @@ export async function flushOfflineQueue(): Promise<void> {
 
 /**
  * Auto-syncs all completed workouts from the local store with Telegram Serverless SQLite.
- * Runs in background on app start to ensure no finished workout is ever lost.
+ * Uses smart diff cache to avoid sending redundant network requests on every app boot.
  */
 export async function syncCompletedWorkoutsFromStore(): Promise<void> {
   if (typeof window === "undefined") return;
@@ -339,13 +398,23 @@ export async function syncCompletedWorkoutsFromStore(): Promise<void> {
     const completedWorkouts = workouts.filter((w) => w.status === "completed" && (w.tonnageKg || 0) > 0);
     if (completedWorkouts.length === 0) return;
 
+    const syncedCache = getSyncedWorkoutsCache();
+    // Only sync workouts that are missing from the cache or have updated tonnage
+    const pendingWorkouts = completedWorkouts.filter(
+      (w) => syncedCache[w.workoutNumber] !== (w.tonnageKg || 0)
+    );
+
+    if (pendingWorkouts.length === 0) {
+      return;
+    }
+
     const settings = useSettingsStore.getState();
     const body = useBodyStore.getState();
     const telegramId = settings.linkedTelegramUser?.id || (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id;
     const name = settings.traineeName || settings.linkedTelegramUser?.firstName || (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.first_name || "Атлет";
     const username = settings.linkedTelegramUser?.username || (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.username || "";
 
-    for (const w of completedWorkouts) {
+    for (const w of pendingWorkouts) {
       const exercisesSummary = w.supersets.flatMap((ss) =>
         ss.exercises.map((ex) => ({
           name: ex.name,
@@ -356,7 +425,7 @@ export async function syncCompletedWorkoutsFromStore(): Promise<void> {
         }))
       );
 
-      await syncWorkout({
+      const success = await syncWorkout({
         workoutNumber: w.workoutNumber,
         microcycle: w.microcycle,
         durationSeconds: w.durationSeconds || 1600,
@@ -375,6 +444,10 @@ export async function syncCompletedWorkoutsFromStore(): Promise<void> {
         telegramId: telegramId ? Number(telegramId) : undefined,
         silent: true,
       });
+
+      if (success) {
+        markWorkoutSynced(w.workoutNumber, w.tonnageKg || 0);
+      }
     }
   } catch (err) {
     console.warn("[TMA Sync] syncCompletedWorkoutsFromStore warning:", err);

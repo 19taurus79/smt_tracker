@@ -34,6 +34,7 @@ import {
   formatSupersetType,
 } from "@/lib/i18n/exercises";
 import { calculateAthleticScore, getTierLabel, getTierColor } from "@/lib/scoring/athleticScore";
+import { callTelegramServerless } from "@/lib/tma/sync";
 
 interface WorkoutReportModalProps {
   open: boolean;
@@ -94,26 +95,23 @@ export function WorkoutReportModal({
     if (!workout || isPublishingChallenge || publishedChallenge) return;
     setIsPublishingChallenge(true);
     try {
-      const res = await fetch("/api/challenge/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workoutNumber: workout.workoutNumber || 1,
-          microcycle: workout.microcycle || 1,
-          durationSeconds: effectiveDuration,
-          tonnageKg: workout.tonnageKg || 0,
-          powerKgPerMin: workout.powerKgPerMin || 0,
-          athleticScore: {
-            ...athleticScore,
-            tierLabel,
-          },
-          athleteName: traineeName || (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name) || "",
-          athleteUsername: (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.username) || "",
-          notes: workout.notes,
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const payload = {
+        workoutNumber: workout.workoutNumber || 1,
+        microcycle: workout.microcycle || 1,
+        durationSeconds: effectiveDuration,
+        tonnageKg: workout.tonnageKg || 0,
+        powerKgPerMin: workout.powerKgPerMin || 0,
+        athleticScore: {
+          ...athleticScore,
+          tierLabel,
+        },
+        athleteName: traineeName || (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name) || "",
+        athleteUsername: (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.username) || "",
+        notes: workout.notes,
+      };
+
+      const res = await callTelegramServerless("publishChallenge", payload);
+      if (res && (res.ok || res.published)) {
         setPublishedChallenge(true);
       }
     } catch (e) {

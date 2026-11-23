@@ -27,6 +27,7 @@ import {
   Edit3,
   UserPlus,
   RefreshCw,
+  Database,
 } from "lucide-react";
 import { useCoachStore, TraineeProfile, TraineeStatusFilter } from "@/lib/store/useCoachStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
@@ -314,6 +315,15 @@ export default function CoachDashboardPage() {
 
           {/* Action Buttons: Unified height h-9.5 */}
           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+            <Link
+              href="/admin"
+              className="h-9 px-3 rounded-xl border border-purple-500/40 bg-purple-500/15 hover:bg-purple-500/25 text-xs font-bold text-purple-300 transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-purple-500/20"
+              title="Перейти до Адмінпанелі Бази Даних"
+            >
+              <Database className="h-4 w-4 text-purple-400" />
+              <span>БД Панель</span>
+            </Link>
+
             <button
               type="button"
               onClick={() => fetchServerTrainees()}

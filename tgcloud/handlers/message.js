@@ -1,4 +1,6 @@
-import { api } from "sdk";
+import { api, db } from "sdk";
+import { trainees } from "../schema.js";
+import { eq } from "sdk/db";
 
 export default async function (message, ctx) {
   const chatId = message.chat.id;
@@ -10,11 +12,16 @@ export default async function (message, ctx) {
   if (text.startsWith("/start") || text.startsWith("/app")) {
     if (fromUser && !isCoach) {
       try {
-        await api.sendMessage({
-          chat_id: 548019148,
-          text: `🎯 <b>НОВИЙ АТЛЕТ ЗАПУСТИВ БОТА!</b>\n\n👤 <b>Атлет:</b> ${fromUser.first_name || "Атлет"} ${fromUser.username ? `(@${fromUser.username})` : ""}\n⚡️ <i>Натиснув /start та відкрив SMT-1</i>\n━━━━━━━━━━━━━━━━━━\n💬 <i>Написати:</i> https://t.me/${fromUser.username || ""}`,
-          parse_mode: "HTML",
-        });
+        const existing = await db.select().from(trainees).where(eq(trainees.telegramId, fromUser.id)).get();
+        const isEstablished = existing && ((existing.totalWorkouts || 0) > 0 || existing.status === "active");
+
+        if (!isEstablished) {
+          await api.sendMessage({
+            chat_id: 548019148,
+            text: `🎯 <b>НОВИЙ АТЛЕТ ЗАПУСТИВ БОТА!</b>\n\n👤 <b>Атлет:</b> ${fromUser.first_name || "Атлет"} ${fromUser.username ? `(@${fromUser.username})` : ""}\n⚡️ <i>Натиснув /start та відкрив SMT-1</i>\n━━━━━━━━━━━━━━━━━━\n💬 <i>Написати:</i> https://t.me/${fromUser.username || ""}`,
+            parse_mode: "HTML",
+          });
+        }
       } catch (err) {
         console.error("Failed to notify coach on start:", err);
       }
@@ -114,7 +121,7 @@ export default async function (message, ctx) {
       "",
       "1. ⏱ <b>Відпочинок між підходами</b> — суворо до 30 секунд.",
       "2. ⚡️ <b>Тривалість тренування</b> — 24-30 хвилин (24 підходи).",
-      "3. ⚖️ <b>Прогресія ваг</b> — якщо виконано всі повторення, додаємо +2.5 кг на наступне тренування.",
+      "3. ⚖️ <b>Підбір робочих ваг</b> — атлет самостійно визначає вагу на кожне тренування для збереження чистоти техніки та інтенсивності.",
       "4. 🏆 <b>Індекс Атлетичності</b> — розраховується автоматично за тоннажем та щільністю роботи.",
     ];
 

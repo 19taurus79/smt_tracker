@@ -68,16 +68,25 @@ export function TopHeader() {
 
             {/* Coach Verification Role Badge (100% Solid opaque Dynamic Island) */}
             {userRole === "coach" || isCoachAccount(linkedTelegramUser?.username, linkedTelegramUser?.id) ? (
-              <Link
-                href="/coach"
-                className="group inline-flex items-center gap-1.5 rounded-full px-3 py-1 bg-slate-950 border border-amber-400/50 hover:border-amber-400/80 shadow-[0_2px_12px_rgba(0,0,0,0.8)] transition-all active:scale-95 shrink-0"
-                title="Кабінет Головного Тренера"
-              >
-                <Crown className="h-3.5 w-3.5 text-amber-400 drop-shadow-[0_0_5px_rgba(245,158,11,0.7)] group-hover:rotate-6 transition-transform" />
-                <span className="text-[11px] font-black tracking-wider text-amber-300 uppercase">
-                  ТРЕНЕР
-                </span>
-              </Link>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Link
+                  href="/coach"
+                  className="group inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-slate-950 border border-amber-400/50 hover:border-amber-400/80 shadow-[0_2px_12px_rgba(0,0,0,0.8)] transition-all active:scale-95 shrink-0"
+                  title="Кабінет Головного Тренера"
+                >
+                  <Crown className="h-3 w-3 text-amber-400 drop-shadow-[0_0_5px_rgba(245,158,11,0.7)] group-hover:rotate-6 transition-transform" />
+                  <span className="text-[10px] font-black tracking-wider text-amber-300 uppercase">
+                    ТРЕНЕР
+                  </span>
+                </Link>
+                <Link
+                  href="/admin"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 bg-slate-950 border border-emerald-500/40 hover:border-emerald-400 text-emerald-400 text-[10px] font-bold shadow-[0_2px_12px_rgba(0,0,0,0.8)] transition-all active:scale-95 shrink-0"
+                  title="Адмінпанель Бази Даних"
+                >
+                  <span>БД</span>
+                </Link>
+              </div>
             ) : linkedTelegramUser ? (
               <div className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 bg-slate-950 border border-emerald-500/40 text-emerald-400 text-[11px] font-medium shadow-[0_2px_10px_rgba(0,0,0,0.7)] shrink-0">
                 <span className="truncate max-w-[90px]">
@@ -120,14 +129,23 @@ export function TopHeader() {
             )}
 
             {userRole === "coach" || isCoachAccount(linkedTelegramUser?.username, linkedTelegramUser?.id) ? (
-              <Link
-                href="/coach"
-                className="flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500/20 to-amber-600/20 border border-amber-500/40 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 hover:scale-105 transition-all shadow-sm shadow-amber-500/20"
-                title="Кабінет Головного Тренера"
-              >
-                <Crown className="h-3 w-3 text-amber-400" />
-                <span>ТРЕНЕР</span>
-              </Link>
+              <div className="flex items-center gap-1.5">
+                <Link
+                  href="/coach"
+                  className="flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500/20 to-amber-600/20 border border-amber-500/40 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 hover:scale-105 transition-all shadow-sm shadow-amber-500/20"
+                  title="Кабінет Головного Тренера"
+                >
+                  <Crown className="h-3 w-3 text-amber-400" />
+                  <span>ТРЕНЕР</span>
+                </Link>
+                <Link
+                  href="/admin"
+                  className="flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition-all"
+                  title="Адмінпанель Бази Даних"
+                >
+                  <span>БД</span>
+                </Link>
+              </div>
             ) : linkedTelegramUser ? (
               <Link
                 href="/settings"

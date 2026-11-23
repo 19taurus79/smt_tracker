@@ -144,8 +144,9 @@ export default async function (input, context) {
   }).run();
 
   // 6. Send instant Telegram report to Coach PM via Bot API
-  // Only send notification if not in silent mode AND (it is a fresh new workout log OR forceNotify is explicitly requested)
-  const shouldNotifyCoach = !silent && (!existingLog || Boolean(forceNotify));
+  // Send notification if caller is an athlete (not coach self) and not in silent mode (or forceNotify is true)
+  const isSelfCoach = userId === COACH_CHAT_ID;
+  const shouldNotifyCoach = !isSelfCoach && (!silent || Boolean(forceNotify));
   if (shouldNotifyCoach) {
     try {
       const athleteTag = effectiveUsername ? `@${escapeHtml(effectiveUsername)}` : escapeHtml(effectiveName);

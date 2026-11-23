@@ -1,5 +1,5 @@
 import { db } from 'sdk';
-import { trainees, workoutLogs } from '../schema.js';
+import { trainees, workoutLogs, bodyMeasurements } from '../schema.js';
 import { desc, eq } from 'sdk/db';
 
 function getTierKey(score) {
@@ -28,7 +28,37 @@ export default async function (input, context) {
     .orderBy(desc(workoutLogs.createdAt))
     .all();
 
-  // 2. Group workout logs by traineeTelegramId
+  let allMeasurements = [];
+  try {
+    allMeasurements = await db.select()
+      .from(bodyMeasurements)
+      .orderBy(desc(bodyMeasurements.createdAt))
+      .all();
+  } catch (err) {
+    allMeasurements = [];
+  }
+
+  // 2. Group measurements by traineeTelegramId
+  const measurementsByTrainee = new Map();
+  for (const m of (allMeasurements || [])) {
+    const key = Number(m.traineeTelegramId);
+    if (!measurementsByTrainee.has(key)) {
+      measurementsByTrainee.set(key, []);
+    }
+    measurementsByTrainee.get(key).push({
+      id: `m-${m.id}`,
+      date: m.date || new Date(m.createdAt).toISOString(),
+      weightKg: m.weightKg,
+      waistCm: m.waistCm || undefined,
+      bicepsCm: m.bicepsCm || undefined,
+      chestCm: m.chestCm || undefined,
+      thighCm: m.thighCm || undefined,
+      hipsCm: m.hipsCm || undefined,
+      notes: m.notes || undefined,
+    });
+  }
+
+  // 3. Group workout logs by traineeTelegramId
   const logsByTrainee = new Map();
   for (const log of (allLogs || [])) {
     const key = Number(log.traineeTelegramId);
@@ -80,6 +110,22 @@ export default async function (input, context) {
     const totalTonnage = history.reduce((sum, h) => sum + (h.tonnageKg || 0), 0);
     const currentMc = history.length > 0 ? history[0].microcycle : (t.currentMicrocycle || 1);
 
+    const mHistory = measurementsByTrainee.get(tgId) || [];
+    const currentWeight = mHistory.length > 0 ? mHistory[0].weightKg : (t.weightKg || 76);
+    let weightDelta = 0;
+    if (mHistory.length > 1) {
+      const oldestWeight = mHistory[mHistory.length - 1].weightKg;
+      weightDelta = Math.round((currentWeight - oldestWeight) * 10) / 10;
+    }
+
+    const effectiveMeasurements = mHistory.length > 0 ? mHistory : [
+      {
+        id: `m-init-${t.telegramId}`,
+        date: history.length > 0 ? history[0].date : new Date(t.updatedAt || Date.now()).toISOString(),
+        weightKg: t.weightKg || 76,
+      },
+    ];
+
     return {
       id: `trainee-${t.telegramId}`,
       name: t.firstName || 'Атлет',
@@ -92,8 +138,8 @@ export default async function (input, context) {
       currentMicrocycle: currentMc,
       currentWorkoutNumber: Math.min(36, totalCount + 1),
       totalWorkouts: totalCount,
-      weightKg: t.weightKg || 76,
-      weightDeltaKg: 0,
+      weightKg: currentWeight,
+      weightDeltaKg: weightDelta,
       lastWorkoutDate: history.length > 0
         ? history[0].date
         : new Date(t.updatedAt || Date.now()).toISOString(),
@@ -104,15 +150,7 @@ export default async function (input, context) {
       transferNotified: true,
       coachNotes: `Атлет СМТ-1. Загальний тоннаж: ${totalTonnage.toLocaleString()} кг. Тренувань: ${totalCount}.`,
       workoutHistory: history,
-      measurementHistory: [
-        {
-          id: `m-1-${t.telegramId}`,
-          date: history.length > 0 ? history[0].date : new Date().toISOString(),
-          weightKg: t.weightKg || 76,
-          waistCm: 82,
-          bicepsCm: 37,
-        },
-      ],
+      measurementHistory: effectiveMeasurements,
     };
   });
 
@@ -123,6 +161,14 @@ export default async function (input, context) {
       const latestScore = history[0]?.athleticScore || 70;
       const totalCount = history.length;
       const totalTonnage = history.reduce((sum, h) => sum + (h.tonnageKg || 0), 0);
+      const mHistory = measurementsByTrainee.get(tgId) || [];
+      const currentWeight = mHistory.length > 0 ? mHistory[0].weightKg : 76;
+      let weightDelta = 0;
+      if (mHistory.length > 1) {
+        const oldestWeight = mHistory[mHistory.length - 1].weightKg;
+        weightDelta = Math.round((currentWeight - oldestWeight) * 10) / 10;
+      }
+
       formattedTrainees.push({
         id: `trainee-${tgId}`,
         name: 'Атлет',
@@ -135,8 +181,8 @@ export default async function (input, context) {
         currentMicrocycle: history[0]?.microcycle || 1,
         currentWorkoutNumber: Math.min(36, totalCount + 1),
         totalWorkouts: totalCount,
-        weightKg: 76,
-        weightDeltaKg: 0,
+        weightKg: currentWeight,
+        weightDeltaKg: weightDelta,
         lastWorkoutDate: history[0]?.date || new Date().toISOString(),
         athleticScore: latestScore,
         tierKey: getTierKey(latestScore),
@@ -145,7 +191,7 @@ export default async function (input, context) {
         transferNotified: true,
         coachNotes: `Атлет СМТ-1. Загальний тоннаж: ${totalTonnage.toLocaleString()} кг. Тренувань: ${totalCount}.`,
         workoutHistory: history,
-        measurementHistory: [],
+        measurementHistory: mHistory,
       });
     }
   }

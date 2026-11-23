@@ -35,6 +35,7 @@ import { formatTime } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { StoryShareModal, StoryTemplateType, PrepStoryData } from "@/components/analytics/StoryShareModal";
 import { WorkoutSession } from "@/types/smt";
+import { callTelegramServerless } from "@/lib/tma/sync";
 
 interface PrepWorkoutModalProps {
   open: boolean;
@@ -349,26 +350,22 @@ export function PrepWorkoutModal({
 
       const weightsSummary = `Жим ${suggestedWeights.benchPress.startWeight}кг, Тяга ${suggestedWeights.pullUps.startWeight}кг, Присед ${suggestedWeights.squat.startWeight}кг`;
 
-      const res = await fetch("/api/challenge/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          durationSeconds: elapsedSeconds || 30 * 60,
-          tonnageKg: prepTonnage,
-          athleteName,
-          athleteUsername,
-          isPrep: true,
-          prepSessionNumber: selectedNum,
-          targetRestSeconds: targetRest,
-          completedSetsCount,
-          totalSetsCount,
-          isFinalGraduation: isGraduation,
-          suggestedWeightsSummary: weightsSummary,
-        }),
-      });
+      const payload = {
+        durationSeconds: elapsedSeconds || 30 * 60,
+        tonnageKg: prepTonnage,
+        athleteName,
+        athleteUsername,
+        isPrep: true,
+        prepSessionNumber: selectedNum,
+        targetRestSeconds: targetRest,
+        completedSetsCount,
+        totalSetsCount,
+        isFinalGraduation: isGraduation,
+        suggestedWeightsSummary: weightsSummary,
+      };
 
-      const data = await res.json();
-      if (data.ok) {
+      const res = await callTelegramServerless("publishChallenge", payload);
+      if (res && (res.ok || res.published)) {
         setPublishedChallenge(true);
         if (soundEnabled) soundPlayer.playWorkoutComplete();
         if (hapticsEnabled) triggerHaptic("success");

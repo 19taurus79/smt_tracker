@@ -38,6 +38,7 @@ interface WorkoutState {
   isRestTimerActive: boolean;
   restTimerSeconds: number;
   restTimerMaxSeconds: number;
+  restTimerTargetTimestamp: number | null;
 
   // Флаг гидратации для SSR Next.js
   hasHydrated: boolean;
@@ -143,6 +144,7 @@ export const useWorkoutStore = create<WorkoutState>()(
       isRestTimerActive: false,
       restTimerSeconds: 30,
       restTimerMaxSeconds: 30,
+      restTimerTargetTimestamp: null,
 
       hasHydrated: false,
       setHasHydrated: (val) => set({ hasHydrated: val }),
@@ -349,42 +351,65 @@ export const useWorkoutStore = create<WorkoutState>()(
       },
 
       startRestTimer: (duration = 30) => {
+        const now = Date.now();
         set({
           isRestTimerActive: true,
           restTimerSeconds: duration,
           restTimerMaxSeconds: duration,
+          restTimerTargetTimestamp: now + duration * 1000,
         });
       },
 
       adjustRestTimer: (delta) => {
         set((state) => {
-          const newSeconds = Math.max(0, state.restTimerSeconds + delta);
+          const now = Date.now();
+          const currentRemaining = state.restTimerTargetTimestamp
+            ? Math.max(0, Math.ceil((state.restTimerTargetTimestamp - now) / 1000))
+            : state.restTimerSeconds;
+          const newSeconds = Math.max(0, currentRemaining + delta);
           return {
             restTimerSeconds: newSeconds,
             restTimerMaxSeconds: Math.max(state.restTimerMaxSeconds, newSeconds),
             isRestTimerActive: newSeconds > 0,
+            restTimerTargetTimestamp: newSeconds > 0 ? now + newSeconds * 1000 : null,
           };
         });
       },
 
-      stopRestTimer: () => set({ isRestTimerActive: false, restTimerSeconds: 0 }),
+      stopRestTimer: () =>
+        set({
+          isRestTimerActive: false,
+          restTimerSeconds: 0,
+          restTimerTargetTimestamp: null,
+        }),
 
       tickRestTimer: () => {
-        const { isRestTimerActive, restTimerSeconds } = get();
+        const { isRestTimerActive, restTimerTargetTimestamp, restTimerSeconds } = get();
         if (!isRestTimerActive) return;
 
-        if (restTimerSeconds <= 1) {
+        const now = Date.now();
+        const calculatedRemaining = restTimerTargetTimestamp
+          ? Math.max(0, Math.ceil((restTimerTargetTimestamp - now) / 1000))
+          : restTimerSeconds - 1;
+
+        if (calculatedRemaining <= 0) {
           // Таймер окончен!
-          set({ isRestTimerActive: false, restTimerSeconds: 0 });
+          set({
+            isRestTimerActive: false,
+            restTimerSeconds: 0,
+            restTimerTargetTimestamp: null,
+          });
           soundPlayer.playRestComplete();
           triggerHaptic("heavy");
         } else {
-          // Звук тика на последних 3 секундах
-          if (restTimerSeconds <= 4) {
+          // Звук тика на последних 3 секундах (срабатывает один раз на каждую секунду)
+          if (calculatedRemaining <= 3 && calculatedRemaining !== restTimerSeconds) {
             soundPlayer.playTick();
             triggerHaptic("light");
           }
-          set({ restTimerSeconds: restTimerSeconds - 1 });
+          if (calculatedRemaining !== restTimerSeconds) {
+            set({ restTimerSeconds: calculatedRemaining });
+          }
         }
       },
 
@@ -670,44 +695,7 @@ export const useWorkoutStore = create<WorkoutState>()(
             };
           }
 
-          if (w.workoutNumber > currentWorkout.workoutNumber) {
-            // Если переданы предложенные пользователем прибавки весов:
-            if (exerciseIncrements && Object.keys(exerciseIncrements).length > 0) {
-              return {
-                ...w,
-                supersets: w.supersets.map((ss) => ({
-                  ...ss,
-                  exercises: ss.exercises.map((ex) => {
-                    const inc = exerciseIncrements[ex.exerciseId] || 0;
-                    if (inc === 0) return ex;
-                    return {
-                      ...ex,
-                      sets: ex.sets.map((s) => ({
-                        ...s,
-                        targetWeight: roundToWeightStep(s.targetWeight + inc, 1.25),
-                      })),
-                    };
-                  }),
-                })),
-              };
-            } else if (allSetsCompleted && w.microcycle === currentWorkout.microcycle) {
-              // Авто-прибавка по умолчанию для текущего микроцикла
-              return {
-                ...w,
-                supersets: w.supersets.map((ss) => ({
-                  ...ss,
-                  exercises: ss.exercises.map((ex) => ({
-                    ...ex,
-                    sets: ex.sets.map((s) => ({
-                      ...s,
-                      targetWeight: roundToWeightStep(s.targetWeight + weightStep, weightStep),
-                    })),
-                  })),
-                })),
-              };
-            }
-          }
-
+          // Веса для последующих тренировок не изменяются автоматически — выбор веса полностью на усмотрение атлета
           return w;
         });
 

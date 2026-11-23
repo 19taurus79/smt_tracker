@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
+import { callTelegramServerless } from "@/lib/tma/sync";
 
 export interface TraineeWorkoutRecord {
   id: string;
@@ -603,7 +604,8 @@ function deduplicateLocalTrainees(trainees: TraineeProfile[]): TraineeProfile[] 
       const candName = candidate.name.toLowerCase().trim();
       const sameName = Boolean(curName && candName && (curName === candName || curName.includes(candName) || candName.includes(curName)));
       const oneIsOrphan = (!current.username && !current.telegramChatId) || (!candidate.username && !candidate.telegramChatId);
-      const nonDemoCount = trainees.filter(t => !t.id.startsWith("trainee-1") && !t.id.startsWith("trainee-2") && !t.id.startsWith("trainee-3") && !t.id.startsWith("trainee-4") && !t.id.startsWith("trainee-5")).length;
+      const DEMO_IDS = ["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"];
+      const nonDemoCount = trainees.filter(t => !DEMO_IDS.includes(t.id)).length;
       const isOnlyPair = nonDemoCount <= 2 && oneIsOrphan;
 
       return sameTgId || sameUsername || (sameName && oneIsOrphan) || isOnlyPair;
@@ -825,11 +827,7 @@ export const useCoachStore = create<CoachStoreState>()(
         })),
 
       updateTrainee: (id, updates) => {
-        fetch("/api/coach/trainees", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "update", id, updates }),
-        }).catch(() => {});
+        void callTelegramServerless("adminUpdateTrainee", { action: "update", id, updates });
         return set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, ...updates } : t
@@ -844,26 +842,26 @@ export const useCoachStore = create<CoachStoreState>()(
           ),
         })),
 
-      blockTrainee: (id) =>
-        set((state) => ({
+      blockTrainee: (id) => {
+        void callTelegramServerless("adminUpdateTrainee", { action: "update_status", id, newStatus: "blocked" });
+        return set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, status: "blocked" } : t
           ),
-        })),
+        }));
+      },
 
-      unblockTrainee: (id) =>
-        set((state) => ({
+      unblockTrainee: (id) => {
+        void callTelegramServerless("adminUpdateTrainee", { action: "update_status", id, newStatus: "active" });
+        return set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, status: "active" } : t
           ),
-        })),
+        }));
+      },
 
       deleteTrainee: (id) => {
-        fetch("/api/coach/trainees", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "delete", id }),
-        }).catch(() => {});
+        void callTelegramServerless("adminUpdateTrainee", { action: "delete", id });
         return set((state) => ({
           trainees: state.trainees.filter((t) => t.id !== id),
           selectedTraineeId: state.selectedTraineeId === id ? null : state.selectedTraineeId,

@@ -4,6 +4,8 @@ import React, { useState, useEffect } from "react";
 import { Ruler, Save } from "lucide-react";
 import { BodyMeasurement } from "@/types/body";
 import { useBodyStore } from "@/lib/store/useBodyStore";
+import { useSettingsStore } from "@/lib/store/useSettingsStore";
+import { syncMeasurement } from "@/lib/tma/sync";
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,6 +60,24 @@ export function BodyLogModal({
     }
   }, [initialData, isModalOpen]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tg = (window as any).Telegram?.WebApp;
+    if (!tg?.BackButton) return;
+
+    if (isModalOpen) {
+      tg.BackButton.show();
+      const handleBack = () => handleClose();
+      tg.BackButton.onClick(handleBack);
+      return () => {
+        tg.BackButton.offClick(handleBack);
+        tg.BackButton.hide();
+      };
+    } else {
+      tg.BackButton.hide();
+    }
+  }, [isModalOpen]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const payload = {
@@ -76,6 +96,19 @@ export function BodyLogModal({
     } else {
       addMeasurement(payload);
     }
+
+    // Sync measurement to Telegram Serverless database in background
+    try {
+      const settings = useSettingsStore.getState();
+      const telegramId = settings.linkedTelegramUser?.id || (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id;
+      void syncMeasurement({
+        ...payload,
+        telegramId: telegramId ? Number(telegramId) : undefined,
+        name: settings.traineeName || settings.linkedTelegramUser?.firstName,
+        username: settings.linkedTelegramUser?.username,
+      });
+    } catch {}
+
     handleClose();
   };
 

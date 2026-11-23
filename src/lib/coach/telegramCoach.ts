@@ -120,17 +120,6 @@ export function generateWorkoutCoachMessage({
     }
   }
 
-  if (weightIncrement > 0) {
-    const incLabel =
-      language === "en"
-        ? `📈 *Auto-increment next cycle:* +${weightIncrement} ${kgUnit}`
-        : language === "ru"
-        ? `📈 *Авто-прибавка на следующий цикл:* +${weightIncrement} ${kgUnit}`
-        : `📈 *Авто-прибавка на наступний цикл:* +${weightIncrement} ${kgUnit}`;
-    lines.push("");
-    lines.push(incLabel);
-  }
-
   if (latestMeasurement) {
     const bodyHeader =
       language === "en"

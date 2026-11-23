@@ -18,15 +18,28 @@ export function RestTimerOverlay() {
 
   const { t, language } = useTranslation();
 
-  // Countdown timer tick
+  // Countdown timer tick with instant wake-up sync on screen unlock
   useEffect(() => {
     if (!isRestTimerActive) return;
 
+    // 1. Regular 1s interval
     const interval = setInterval(() => {
       tickRestTimer();
     }, 1000);
 
-    return () => clearInterval(interval);
+    // 2. Instant sync when waking from sleep or returning to Telegram WebView
+    const handleVisibilityOrFocus = () => {
+      tickRestTimer();
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
   }, [isRestTimerActive, tickRestTimer]);
 
   if (!isRestTimerActive) return null;

@@ -133,6 +133,24 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tg = (window as any).Telegram?.WebApp;
+    if (!tg?.BackButton) return;
+
+    if (open) {
+      tg.BackButton.show();
+      const handleBack = () => onOpenChange(false);
+      tg.BackButton.onClick(handleBack);
+      return () => {
+        tg.BackButton.offClick(handleBack);
+        tg.BackButton.hide();
+      };
+    } else {
+      tg.BackButton.hide();
+    }
+  }, [open, onOpenChange]);
+
+  React.useEffect(() => {
     if (trainee) {
       setEditedNotes(trainee.coachNotes || "");
       setNotesSaved(false);

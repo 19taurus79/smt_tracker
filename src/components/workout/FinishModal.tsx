@@ -7,7 +7,6 @@ import {
   Zap,
   Clock,
   Dumbbell,
-  TrendingUp,
   CheckCircle,
   Sparkles,
   Sliders,
@@ -35,6 +34,7 @@ import { getLocalizedExerciseName } from "@/lib/i18n/exercises";
 import { calculateAthleticScore, getTierLabel, getTierColor } from "@/lib/scoring/athleticScore";
 import { triggerHaptic } from "@/lib/tma/telegram";
 import { syncAllStoresWithCloud } from "@/lib/tma/cloudStorage";
+import { callTelegramServerless } from "@/lib/tma/sync";
 
 interface FinishModalProps {
   open: boolean;
@@ -82,8 +82,6 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
     triggerHaptic("selection");
   };
 
-  // Proposed increments per exercise ID: { [exerciseId]: incrementKg }
-  const [exerciseIncrements, setExerciseIncrements] = useState<Record<string, number>>({});
   const [frozenDuration, setFrozenDuration] = useState<number>(0);
   const [sendToCoach, setSendToCoach] = useState(false);
   const [isStoryModalOpen, setIsStoryModalOpen] = useState(false);
@@ -125,10 +123,28 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
   };
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tg = (window as any).Telegram?.WebApp;
+    if (!tg?.BackButton) return;
+
     if (open) {
-      setSendToCoach(!isCoach && Boolean(coachTelegramUsername));
+      tg.BackButton.show();
+      const handleBack = () => onOpenChange(false);
+      tg.BackButton.onClick(handleBack);
+      return () => {
+        tg.BackButton.offClick(handleBack);
+        tg.BackButton.hide();
+      };
+    } else {
+      tg.BackButton.hide();
     }
-  }, [open, isCoach, coachTelegramUsername]);
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
+    if (open) {
+      setSendToCoach(!isCoach);
+    }
+  }, [open, isCoach]);
 
   const currentWorkout =
     (workoutId ? workouts.find((w) => w.id === workoutId) : null) ||
@@ -200,26 +216,23 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
     triggerHaptic("selection");
     try {
       const fullNotes = buildFullNotes();
-      const res = await fetch("/api/challenge/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workoutNumber: currentWorkout?.workoutNumber || 1,
-          microcycle: currentWorkout?.microcycle || 1,
-          durationSeconds: effectiveDuration,
-          tonnageKg: tonnage,
-          powerKgPerMin: power,
-          athleticScore: {
-            ...athleticScore,
-            tierLabel,
-          },
-          athleteName: traineeName || window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name || "",
-          athleteUsername: window.Telegram?.WebApp?.initDataUnsafe?.user?.username || "",
-          notes: fullNotes,
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const payload = {
+        workoutNumber: currentWorkout?.workoutNumber || 1,
+        microcycle: currentWorkout?.microcycle || 1,
+        durationSeconds: effectiveDuration,
+        tonnageKg: tonnage,
+        powerKgPerMin: power,
+        athleticScore: {
+          ...athleticScore,
+          tierLabel,
+        },
+        athleteName: traineeName || (typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name : "") || "",
+        athleteUsername: (typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user?.username : "") || "",
+        notes: fullNotes,
+      };
+
+      const res = await callTelegramServerless("publishChallenge", payload);
+      if (res && (res.ok || res.published)) {
         setPublishedChallenge(true);
         triggerHaptic("success");
       }
@@ -232,42 +245,9 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
   const tierColor = getTierColor(athleticScore.tierKey);
   const tierLabel = getTierLabel(athleticScore.tierKey, t);
 
-  // Collect unique exercises from the current workout
-  const uniqueExercises = React.useMemo(() => {
-    if (!currentWorkout) return [];
-    const list: Array<{ id: string; name: string; currentWeight: number; allCompleted: boolean }> = [];
-    const seen = new Set<string>();
-
-    for (const ss of currentWorkout.supersets) {
-      for (const ex of ss.exercises) {
-        if (!seen.has(ex.exerciseId)) {
-          seen.add(ex.exerciseId);
-          const allCompleted = ex.sets.every(
-            (s) => s.completed && (s.actualReps ? s.actualReps >= s.targetReps : true)
-          );
-          const currentWeight = ex.sets[0]?.actualWeight ?? ex.sets[0]?.targetWeight ?? 0;
-          list.push({
-            id: ex.exerciseId,
-            name: ex.name,
-            currentWeight,
-            allCompleted,
-          });
-        }
-      }
-    }
-    return list;
-  }, [currentWorkout]);
-
-  // Pre-fill increment recommendations
+  // Trigger celebratory confetti on open
   useEffect(() => {
-    if (open && uniqueExercises.length > 0) {
-      const initial: Record<string, number> = {};
-      for (const ex of uniqueExercises) {
-        initial[ex.id] = ex.allCompleted ? weightIncrementKg : 0;
-      }
-      setExerciseIncrements(initial);
-
-      // Trigger celebratory confetti
+    if (open) {
       confetti({
         particleCount: 75,
         spread: 60,
@@ -275,34 +255,9 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
         colors: ["#10b981", "#38bdf8", "#f59e0b", "#ec4899"],
       });
     }
-  }, [open, uniqueExercises, weightIncrementKg]);
+  }, [open]);
 
   const [isFinishing, setIsFinishing] = useState(false);
-
-  const allIncrementsActive =
-    uniqueExercises.length > 0 &&
-    uniqueExercises.every((ex) => (exerciseIncrements[ex.id] ?? 0) > 0);
-
-  const toggleAllIncrements = () => {
-    triggerHaptic("selection");
-    if (allIncrementsActive) {
-      const reset: Record<string, number> = {};
-      for (const ex of uniqueExercises) reset[ex.id] = 0;
-      setExerciseIncrements(reset);
-    } else {
-      const applied: Record<string, number> = {};
-      for (const ex of uniqueExercises) applied[ex.id] = weightIncrementKg;
-      setExerciseIncrements(applied);
-    }
-  };
-
-  const toggleExerciseIncrement = (exerciseId: string, currentVal: number) => {
-    triggerHaptic("selection");
-    setExerciseIncrements((prev) => ({
-      ...prev,
-      [exerciseId]: prev[exerciseId] > 0 ? 0 : weightIncrementKg,
-    }));
-  };
 
   const handleComplete = async () => {
     if (!currentWorkout || isFinishing) return;
@@ -313,7 +268,7 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
       const fullNotes = buildFullNotes();
       finishWorkout(
         fullNotes,
-        exerciseIncrements,
+        undefined,
         weightIncrementKg,
         soundEnabled,
         hapticsEnabled,
@@ -382,10 +337,10 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
 
   const handleClose = () => {
     const fullNotes = buildFullNotes();
-    if (currentWorkout && (fullNotes || Object.keys(exerciseIncrements).length > 0)) {
+    if (currentWorkout && fullNotes) {
       finishWorkout(
         fullNotes,
-        exerciseIncrements,
+        undefined,
         weightIncrementKg,
         soundEnabled,
         hapticsEnabled,
@@ -510,81 +465,6 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
             <span className="text-xs sm:text-sm font-black text-white">
               {power} <span className="text-[9px] text-slate-400 font-normal">{t.common.kg}/{t.common.min}</span>
             </span>
-          </div>
-        </div>
-
-        {/* Progression Proposal Section (Clean & Smart Toggle) */}
-        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-3 sm:p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <TrendingUp className="h-4 w-4 text-emerald-400 shrink-0" />
-              <span className="font-bold text-xs sm:text-sm text-white truncate">
-                {language === "uk"
-                  ? "Прогресія робочих ваг"
-                  : language === "en"
-                  ? "Weight Progression"
-                  : "Прогрессия рабочих весов"}
-              </span>
-            </div>
-
-            {/* Quick 1-tap toggle for all */}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={toggleAllIncrements}
-              className={`h-7 px-2.5 text-[11px] font-bold rounded-lg transition-all ${
-                allIncrementsActive
-                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30"
-                  : "bg-slate-900/80 text-slate-400 border-white/10 hover:text-white"
-              }`}
-            >
-              {allIncrementsActive
-                ? (language === "uk" ? `✓ Додати +${weightIncrementKg} кг на всі` : `✓ Добавить +${weightIncrementKg} кг на все`)
-                : (language === "uk" ? "Залишити поточні" : "Оставить текущие")}
-            </Button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {uniqueExercises.map((ex) => {
-              const currentInc = exerciseIncrements[ex.id] ?? 0;
-              const willIncrease = currentInc > 0;
-              const nextWeight = ex.currentWeight + currentInc;
-
-              return (
-                <div
-                  key={ex.id}
-                  onClick={() => toggleExerciseIncrement(ex.id, currentInc)}
-                  className={`flex items-center justify-between p-2 rounded-xl border transition-all cursor-pointer select-none ${
-                    willIncrease
-                      ? "bg-emerald-950/35 border-emerald-500/40 text-white"
-                      : "bg-slate-900/60 border-white/5 text-slate-400 hover:border-white/15"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1 pr-2">
-                    <span className="font-bold text-[11px] sm:text-xs block text-white truncate">
-                      {getLocalizedExerciseName(ex.name, language, false)}
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      {ex.currentWeight} {t.common.kg} →{" "}
-                      <strong className={willIncrease ? "text-emerald-400 font-bold" : "text-slate-300"}>
-                        {nextWeight} {t.common.kg}
-                      </strong>
-                    </span>
-                  </div>
-
-                  <span
-                    className={`text-[11px] font-bold px-2 py-0.5 rounded-lg shrink-0 transition-colors ${
-                      willIncrease
-                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                        : "bg-white/5 text-slate-500 border border-white/5"
-                    }`}
-                  >
-                    {willIncrease ? `+${currentInc} ${t.common.kg}` : `0 ${t.common.kg}`}
-                  </span>
-                </div>
-              );
-            })}
           </div>
         </div>
 

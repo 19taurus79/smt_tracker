@@ -35,3 +35,20 @@ export const workoutLogs = table('workout_logs', {
   notes: text('notes'),
   createdAt: integer('created_at'),
 });
+
+/**
+ * Body measurements table (SQLite)
+ */
+export const bodyMeasurements = table('body_measurements', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  traineeTelegramId: integer('trainee_telegram_id').notNull(),
+  weightKg: real('weight_kg').notNull(),
+  waistCm: real('waist_cm'),
+  bicepsCm: real('biceps_cm'),
+  chestCm: real('chest_cm'),
+  thighCm: real('thigh_cm'),
+  hipsCm: real('hips_cm'),
+  notes: text('notes'),
+  date: text('date'),
+  createdAt: integer('created_at'),
+});
