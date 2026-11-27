@@ -1,15 +1,17 @@
-// Telegram CloudStorage + Server Cross-Device Sync Manager (Mobile <-> Desktop <-> Web)
-// Uses compact sync payloads (<3KB) so data never hits Telegram's 4096-char limit or hangs.
+// Telegram CloudStorage + tgcloud SQLite Cross-Device Sync Manager
+// Uses compact sync payloads for TG CloudStorage (<4096 bytes) + unlimited user_states SQLite row.
 
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
 import { useBodyStore } from "@/lib/store/useBodyStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
-import { usePrepStore } from "@/lib/store/usePrepStore";
-import { getTelegramUser } from "@/lib/tma/telegram";
+import { usePrepStore, PrepSession } from "@/lib/store/usePrepStore";
+import { getTelegramUser, isTelegramWebApp } from "@/lib/tma/telegram";
+import { callTelegramServerless } from "@/lib/tma/sync";
 import { generateFullProgram, DEFAULT_EXERCISES } from "@/lib/smt/generator";
 import { ExerciseDefinition } from "@/types/smt";
+import { AppSettings, BodyMeasurement } from "@/types/body";
 
-const TIMEOUT_MS = 1200; // Strict timeout to prevent Telegram Desktop IPC hangs
+const TIMEOUT_MS = 1200;
 
 export interface CompactSyncPayload {
   v: number;
@@ -33,9 +35,9 @@ export interface CompactSyncPayload {
       r?: number;
     }>;
   }>;
-  measurements?: any[];
-  settings?: any;
-  prep?: any[];
+  measurements?: BodyMeasurement[];
+  settings?: Partial<AppSettings>;
+  prep?: PrepSession[];
 }
 
 export interface CloudSyncResult {
@@ -45,14 +47,18 @@ export interface CloudSyncResult {
   workoutsCount?: number;
 }
 
+type TelegramCloudStorageApi = NonNullable<
+  NonNullable<NonNullable<Window["Telegram"]>["WebApp"]>["CloudStorage"]
+>;
+
 export function isCloudStorageAvailable(): boolean {
   if (typeof window === "undefined") return false;
-  return Boolean((window as any).Telegram?.WebApp?.CloudStorage);
+  return Boolean(window.Telegram?.WebApp?.CloudStorage);
 }
 
-function getCloudInstance() {
+function getCloudInstance(): TelegramCloudStorageApi | null {
   if (typeof window === "undefined") return null;
-  return (window as any).Telegram?.WebApp?.CloudStorage || null;
+  return window.Telegram?.WebApp?.CloudStorage ?? null;
 }
 
 export function getActiveTelegramId(): string | null {
@@ -61,14 +67,13 @@ export function getActiveTelegramId(): string | null {
   if (tgUser?.id) return String(tgUser.id);
   const linked = useSettingsStore.getState().linkedTelegramUser?.id;
   if (linked) return String(linked);
-  const cached = localStorage.getItem("smt_tg_user_id");
-  if (cached) return cached;
+  try {
+    const cached = localStorage.getItem("smt_tg_user_id");
+    if (cached) return cached;
+  } catch {}
   return null;
 }
 
-/**
- * Strict timeout wrapper so Telegram Desktop or slow networks never hang
- */
 function withTimeout<T>(promise: Promise<T>, timeoutMs = TIMEOUT_MS, fallback: T): Promise<T> {
   return new Promise((resolve) => {
     let settled = false;
@@ -98,9 +103,6 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs = TIMEOUT_MS, fallback: T
   });
 }
 
-/**
- * Builds a compact (<3KB) payload of active progress to fit cleanly in a single Telegram Cloud key
- */
 export function buildCompactPayload(): CompactSyncPayload {
   const telegramId = getActiveTelegramId() || "anonymous";
   const workoutState = useWorkoutStore.getState();
@@ -109,9 +111,10 @@ export function buildCompactPayload(): CompactSyncPayload {
   const prepState = usePrepStore.getState();
 
   const oneRepMaxes: Record<string, number> = {};
-  const exercises = workoutState.exercises && workoutState.exercises.length > 0
-    ? workoutState.exercises
-    : DEFAULT_EXERCISES;
+  const exercises =
+    workoutState.exercises && workoutState.exercises.length > 0
+      ? workoutState.exercises
+      : DEFAULT_EXERCISES;
 
   for (const ex of exercises) {
     if (ex.id && ex.oneRepMax) {
@@ -131,7 +134,11 @@ export function buildCompactPayload(): CompactSyncPayload {
             for (const ex of ss.exercises) {
               if (Array.isArray(ex.sets)) {
                 for (const s of ex.sets) {
-                  if (s.completed || s.actualWeight !== undefined || s.actualReps !== undefined) {
+                  if (
+                    s.completed ||
+                    s.actualWeight !== undefined ||
+                    s.actualReps !== undefined
+                  ) {
                     sets.push({
                       sId: ss.id,
                       eId: ex.exerciseId,
@@ -161,7 +168,7 @@ export function buildCompactPayload(): CompactSyncPayload {
   }
 
   return {
-    v: 1,
+    v: 2,
     updatedAt: Date.now(),
     telegramId,
     oneRepMaxes,
@@ -182,12 +189,11 @@ export function buildCompactPayload(): CompactSyncPayload {
 }
 
 /**
- * Inflates a compact payload into full Zustand stores and saves to localStorage
+ * Inflates a compact payload into Zustand stores & persists to real localStorage keys
  */
 export function applyCompactPayload(payload: CompactSyncPayload): void {
   if (!payload || !payload.oneRepMaxes) return;
 
-  // 1. Update exercises with remote 1RMs
   const currentExercises = useWorkoutStore.getState().exercises;
   const baseExercises: ExerciseDefinition[] =
     currentExercises && currentExercises.length > 0 ? currentExercises : DEFAULT_EXERCISES;
@@ -199,10 +205,8 @@ export function applyCompactPayload(payload: CompactSyncPayload): void {
     return ex;
   });
 
-  // 2. Deterministically regenerate full 36-workout program
   const fullWorkouts = generateFullProgram(updatedExercises, payload.weightStep || 2.5);
 
-  // 3. Apply completed workouts data
   if (Array.isArray(payload.completed)) {
     for (const comp of payload.completed) {
       const targetWorkout = fullWorkouts.find((w) => w.workoutNumber === comp.n);
@@ -235,91 +239,61 @@ export function applyCompactPayload(payload: CompactSyncPayload): void {
     }
   }
 
-  // 4. Update WorkoutStore & LocalStorage
   useWorkoutStore.setState({
     exercises: updatedExercises,
     workouts: fullWorkouts,
     hasHydrated: true,
   });
 
-  try {
-    localStorage.setItem(
-      "smt_workouts_v2",
-      JSON.stringify({
-        state: {
-          exercises: updatedExercises,
-          workouts: fullWorkouts,
-          hasHydrated: true,
-        },
-        version: 0,
-      })
-    );
-  } catch {}
-
-  // 5. Update Measurements
-  if (Array.isArray(payload.measurements)) {
-    useBodyStore.setState({ measurements: payload.measurements });
-    try {
-      localStorage.setItem(
-        "smt_measurements",
-        JSON.stringify({ state: { measurements: payload.measurements }, version: 0 })
-      );
-    } catch {}
+  if (Array.isArray(payload.measurements) && payload.measurements.length > 0) {
+    useBodyStore.getState().setMeasurements(payload.measurements);
   }
 
-  // 6. Update Settings
   if (payload.settings) {
-    useSettingsStore.setState(payload.settings);
-    try {
-      localStorage.setItem(
-        "smt_settings",
-        JSON.stringify({ state: payload.settings, version: 0 })
-      );
-    } catch {}
+    const curSettings = useSettingsStore.getState();
+    useSettingsStore.setState({
+      ...curSettings,
+      ...payload.settings,
+    });
   }
 
-  // 7. Update Prep
-  if (Array.isArray(payload.prep)) {
+  if (Array.isArray(payload.prep) && payload.prep.length > 0) {
     usePrepStore.setState({ sessions: payload.prep });
-    try {
-      localStorage.setItem(
-        "smt_prep_v1",
-        JSON.stringify({ state: { sessions: payload.prep }, version: 0 })
-      );
-    } catch {}
   }
 }
 
-// Backward compatibility aliases
-export async function saveToCloudStorage(key: string, value: string): Promise<boolean> {
-  try {
-    localStorage.setItem(key, value);
-  } catch {}
-  const payload = buildCompactPayload();
-  return saveToTelegramCloud(payload);
-}
-
-export async function getFromCloudStorage(_key: string): Promise<string | null> {
-  const payload = await getFromTelegramCloud();
-  return payload ? JSON.stringify(payload) : null;
-}
-
-/**
- * Save compact payload to Telegram CloudStorage
- */
 export async function saveToTelegramCloud(payload: CompactSyncPayload): Promise<boolean> {
   const cloud = getCloudInstance();
   if (!cloud) return false;
 
   const json = JSON.stringify(payload);
   if (json.length > 4096) {
-    console.warn("[CloudStorage] Payload exceeds 4096 limit, skipping single-key TG save:", json.length);
-    return false;
+    // Store minimal summary without detailed sets inside TG CloudStorage if >4KB
+    // Full lossless state lives in tgcloud SQLite `user_states`!
+    const trimmed = JSON.stringify({
+      ...payload,
+      measurements: (payload.measurements || []).slice(0, 5),
+      completed: payload.completed.map((c) => ({ ...c, sets: [] })),
+    });
+    if (trimmed.length > 4096) return false;
+    return withTimeout(
+      new Promise<boolean>((resolve) => {
+        try {
+          cloud.setItem("smt_compact_v3", trimmed, (error, success) => {
+            resolve(!error && Boolean(success));
+          });
+        } catch {
+          resolve(false);
+        }
+      }),
+      TIMEOUT_MS,
+      false
+    );
   }
 
   const p = new Promise<boolean>((resolve) => {
     try {
-      cloud.setItem("smt_compact_v3", json, (error: any, success?: boolean) => {
+      cloud.setItem("smt_compact_v3", json, (error, success) => {
         resolve(!error && Boolean(success));
       });
     } catch {
@@ -330,17 +304,13 @@ export async function saveToTelegramCloud(payload: CompactSyncPayload): Promise<
   return withTimeout(p, TIMEOUT_MS, false);
 }
 
-/**
- * Read compact payload from Telegram CloudStorage using getKeys first to avoid Desktop hanging
- */
 export async function getFromTelegramCloud(): Promise<CompactSyncPayload | null> {
   const cloud = getCloudInstance();
   if (!cloud) return null;
 
-  // 1. First get keys list to ensure key exists (Telegram Desktop bug workaround)
   const keysPromise = new Promise<string[]>((resolve) => {
     try {
-      cloud.getKeys((error: any, keys?: string[]) => {
+      cloud.getKeys((error, keys) => {
         if (error || !Array.isArray(keys)) resolve([]);
         else resolve(keys);
       });
@@ -354,10 +324,9 @@ export async function getFromTelegramCloud(): Promise<CompactSyncPayload | null>
     return null;
   }
 
-  // 2. Fetch the key since we know it exists
   const getPromise = new Promise<string | null>((resolve) => {
     try {
-      cloud.getItem("smt_compact_v3", (error: any, value?: string) => {
+      cloud.getItem("smt_compact_v3", (error, value) => {
         if (error || !value) resolve(null);
         else resolve(value);
       });
@@ -376,14 +345,30 @@ export async function getFromTelegramCloud(): Promise<CompactSyncPayload | null>
   }
 }
 
-let isSyncInProgress = false;
+export async function saveToCloudStorage(key: string, value: string): Promise<boolean> {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+  return saveToTelegramCloud(buildCompactPayload());
+}
+
+export async function getFromCloudStorage(key?: string): Promise<string | null> {
+  const payload = await getFromTelegramCloud();
+  if (payload) return JSON.stringify(payload);
+  if (key && typeof window !== "undefined") {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 /**
- * Master Cross-Device Synchronization
- * 1. Checks fast server API /api/user/sync (~30ms)
- * 2. Checks Telegram CloudStorage (~100ms with timeout)
- * 3. Evaluates progress: whoever has more completed workouts wins
- * 4. Pushes local if local is ahead or if forceUpload is requested
+ * Full Cloud Sync backed by `tgcloud` SQLite + Telegram CloudStorage fallback.
+ * Strictly honors "Athlete's local data is primary":
+ * Only hydrates empty local storage from server; whenever local has data, athlete overwrites server.
  */
 export async function syncAllStoresWithCloud(options?: {
   forceUpload?: boolean;
@@ -392,149 +377,90 @@ export async function syncAllStoresWithCloud(options?: {
     return { success: false, message: "SSR", updatedStores: [] };
   }
 
-  if (isSyncInProgress) {
-    return { success: true, message: "Синхронізація триває...", updatedStores: [] };
-  }
-
-  isSyncInProgress = true;
-  const updatedStores: string[] = [];
-
   try {
-    const telegramId = getActiveTelegramId();
     const localPayload = buildCompactPayload();
     const localCount = localPayload.completed.length;
+    const updatedStores: string[] = [];
 
-    let remotePayload: CompactSyncPayload | null = null;
-    let remoteSource = "none";
-
-    // 1. LAYER 1: Fast Server HTTP Sync
-    if (telegramId && telegramId !== "anonymous") {
-      try {
-        const fetchPromise = fetch(`/api/user/sync?telegramId=${telegramId}`, {
-          cache: "no-store",
-        }).then((res) => res.json());
-
-        const serverRes = await withTimeout(fetchPromise, 1200, null);
-        if (serverRes?.ok && serverRes.data) {
-          remotePayload = serverRes.data as CompactSyncPayload;
-          remoteSource = "server";
-        }
-      } catch (err) {
-        console.warn("[Sync] Server sync fallback:", err);
-      }
-    }
-
-    // 2. LAYER 2: Telegram CloudStorage (if server had no progress or is offline)
-    if ((!remotePayload || remotePayload.completed.length === 0) && isCloudStorageAvailable()) {
-      try {
+    if (isCloudStorageAvailable()) {
+      if (localCount === 0) {
         const tgCloudPayload = await getFromTelegramCloud();
-        if (tgCloudPayload && tgCloudPayload.completed) {
-          if (!remotePayload || tgCloudPayload.completed.length > remotePayload.completed.length) {
-            remotePayload = tgCloudPayload;
-            remoteSource = "telegram_cloud";
-          }
+        if (tgCloudPayload && tgCloudPayload.completed?.length > 0 && !useSettingsStore.getState().localResetAt) {
+          applyCompactPayload(tgCloudPayload);
+          updatedStores.push("smt_workouts_v2", "smt_body_v2", "smt_settings_v1");
         }
-      } catch (err) {
-        console.warn("[Sync] Telegram Cloud fallback:", err);
+      } else {
+        void saveToTelegramCloud(localPayload);
       }
     }
 
-    const remoteCount = remotePayload?.completed?.length || 0;
-
-    // 3. DECISION & MERGE
-    if (remotePayload && (remoteCount > localCount || (localCount === 0 && remoteCount > 0))) {
-      // Remote has strictly more completed workouts -> Apply remote to local!
-      applyCompactPayload(remotePayload);
-      updatedStores.push("smt_workouts_v2", "smt_measurements", "smt_settings", "smt_prep_v1");
-
+    if (!isTelegramWebApp()) {
       return {
         success: true,
-        message: `✅ Оновлено з ${remoteSource === "server" ? "сервера" : "хмари Telegram"}! Завантажено тренувань: ${remoteCount}`,
-        updatedStores,
-        workoutsCount: remoteCount,
-      };
-    } else if (localCount > remoteCount || options?.forceUpload || (!remotePayload && localCount > 0)) {
-      // Local has more completed workouts -> Push local to both server and TG Cloud!
-      if (telegramId && telegramId !== "anonymous") {
-        void fetch("/api/user/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ telegramId, data: localPayload }),
-        }).catch(() => {});
-      }
-
-      if (isCloudStorageAvailable()) {
-        void saveToTelegramCloud(localPayload);
-      }
-
-      return {
-        success: true,
-        message: `✅ Дані синхронізовано з хмарою (тренувань: ${localCount})`,
-        updatedStores,
-        workoutsCount: localCount,
-      };
-    } else {
-      // Both devices are in sync
-      // Still refresh TG cloud in background if available
-      if (localCount > 0 && isCloudStorageAvailable()) {
-        void saveToTelegramCloud(localPayload);
-      }
-
-      return {
-        success: true,
-        message: `✅ Дані актуальні (тренувань: ${localCount})`,
+        message: "Локальні дані збережені (відкрийте у Telegram для хмарної синхронізації)",
         updatedStores,
         workoutsCount: localCount,
       };
     }
-  } catch (err: any) {
-    console.error("[Sync] Master sync error:", err);
+
+    const { reconcileAthleteData } = await import("@/lib/tma/reconcile");
+    const reconcileRes = await reconcileAthleteData({
+      force: Boolean(options?.forceUpload),
+      trigger: options?.forceUpload ? "manual" : "cloud_sync",
+    });
+
+    const finalCount = useWorkoutStore
+      .getState()
+      .workouts.filter((w) => w.status === "completed").length;
+
+    if (reconcileRes.hydratedFromServer) {
+      updatedStores.push("smt_workouts_v2", "smt_body_v2");
+    }
+
+    return {
+      success: reconcileRes.ok,
+      message: reconcileRes.summaryMessage,
+      updatedStores,
+      workoutsCount: finalCount,
+    };
+  } catch (err: unknown) {
     return {
       success: false,
-      message: err?.message || "Помилка синхронізації",
-      updatedStores,
+      message: err instanceof Error ? err.message : "Помилка синхронізації",
+      updatedStores: [],
     };
-  } finally {
-    isSyncInProgress = false;
   }
 }
 
 let isInitialized = false;
-let autoSyncTimer: any = null;
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function initCloudSync(): void {
   if (typeof window === "undefined" || isInitialized) return;
   isInitialized = true;
 
-  // 1. Initial sync immediately on startup
-  void syncAllStoresWithCloud();
-
-  // 2. Sync whenever window gains focus (user switched from mobile to desktop)
-  window.addEventListener("focus", () => {
-    void syncAllStoresWithCloud();
-  });
-
-  // 3. Debounced auto-push on any local state changes
   const triggerAutoPush = () => {
-    clearTimeout(autoSyncTimer);
+    if (autoSyncTimer) clearTimeout(autoSyncTimer);
     autoSyncTimer = setTimeout(() => {
       const telegramId = getActiveTelegramId();
       if (!telegramId || telegramId === "anonymous") return;
 
       const payload = buildCompactPayload();
-
-      // Push to fast server
-      fetch("/api/user/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ telegramId, data: payload }),
-      }).catch(() => {});
-
-      // Push to Telegram CloudStorage
       if (isCloudStorageAvailable()) {
         void saveToTelegramCloud(payload);
       }
-    }, 1500);
+
+      if (isTelegramWebApp()) {
+        void callTelegramServerless(
+          "reconcileAthleteState",
+          {
+            action: "push_reconcile",
+            userState: payload,
+          },
+          { silentErrorReport: true }
+        ).catch(() => {});
+      }
+    }, 1800);
   };
 
   useWorkoutStore.subscribe(triggerAutoPush);

@@ -46,9 +46,11 @@ import { usePrepStore } from "@/lib/store/usePrepStore";
 import { PrepWorkoutModal } from "@/components/prep/PrepWorkoutModal";
 import { PrepCalculatorModal } from "@/components/prep/PrepCalculatorModal";
 import { DEFAULT_EXERCISES } from "@/lib/smt/generator";
+import { useIsMounted } from "@/lib/hooks/useIsMounted";
 
 export default function HomePage() {
   const router = useRouter();
+  void router;
   const { t, language } = useTranslation();
   const {
     workouts,
@@ -70,7 +72,7 @@ export default function HomePage() {
     getSuggestedSmtWeights,
   } = usePrepStore();
 
-  const [mounted, setMounted] = useState(false);
+  const mounted = useIsMounted();
   const [isSetupOpen, setIsSetupOpen] = useState(false);
   const [isBodyModalOpen, setIsBodyModalOpen] = useState(false);
   const [selectedReportWorkout, setSelectedReportWorkout] = useState<WorkoutSession | null>(null);
@@ -105,7 +107,9 @@ export default function HomePage() {
   };
 
   useEffect(() => {
-    setMounted(true);
+    import("@/lib/store/useRecommendationStore")
+      .then(({ useRecommendationStore }) => useRecommendationStore.getState().fetchRecommendations())
+      .catch(() => {});
   }, []);
 
   if (!mounted) {
@@ -170,14 +174,21 @@ export default function HomePage() {
           <div className="absolute top-0 right-0 -mt-8 -mr-8 h-40 w-40 rounded-full bg-emerald-500/10 blur-3xl pointer-events-none" />
 
           <CardHeader className="p-4 sm:p-6 pb-2">
-            <div className="flex items-center justify-between">
-              <Badge variant="default" className="text-[10px] sm:text-xs uppercase tracking-wider font-bold">
-                {activeWorkoutId
-                  ? t.dashboard.workoutActiveBadge
-                  : isHeroCompleted
-                  ? t.dashboard.allCompletedBadge
-                  : t.dashboard.nextWorkout}
-              </Badge>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Badge variant="default" className="text-[10px] sm:text-xs uppercase tracking-wider font-bold">
+                  {activeWorkoutId
+                    ? t.dashboard.workoutActiveBadge
+                    : isHeroCompleted
+                    ? t.dashboard.allCompletedBadge
+                    : t.dashboard.nextWorkout}
+                </Badge>
+                {currentOrNextWorkout.coachRecommendationId && !isHeroCompleted && (
+                  <Badge className="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                    🎯 {language === "en" ? "Coach Plan" : "План тренера"}
+                  </Badge>
+                )}
+              </div>
               <span className="text-[11px] sm:text-xs text-slate-400 font-medium">
                 {t.common.microcycle} {currentOrNextWorkout.microcycle} • #{currentOrNextWorkout.workoutNumber}/36
               </span>
@@ -203,6 +214,17 @@ export default function HomePage() {
           </CardHeader>
 
           <CardContent className="p-4 sm:p-6 pt-1 space-y-3 sm:space-y-4">
+            {currentOrNextWorkout.coachRecommendationId && currentOrNextWorkout.coachNote && !isHeroCompleted && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 flex items-start gap-2">
+                <span className="shrink-0">🎯</span>
+                <span>
+                  <strong className="text-amber-300">
+                    {language === "en" ? "Coach plan note:" : "Рекомендація тренера:"}
+                  </strong>{" "}
+                  {currentOrNextWorkout.coachNote}
+                </span>
+              </div>
+            )}
             <div className="flex flex-wrap gap-1.5 text-xs">
               {currentOrNextWorkout.supersets.map((ss, idx) => {
                 const isSingle = ss.type === "single" || ss.exercises.length === 1;

@@ -9,14 +9,11 @@ import {
   Dumbbell,
   CheckCircle,
   Sparkles,
-  Sliders,
   ChevronRight,
   Send,
   Camera,
   Flame,
   Share2,
-  ChevronDown,
-  ChevronUp,
   AlertTriangle,
 } from "lucide-react";
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
@@ -27,7 +24,7 @@ import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "@/componen
 import { Button } from "@/components/ui/button";
 import { calculateWorkoutTonnage, calculateWorkoutPower } from "@/lib/smt/calculator";
 import { StoryShareModal } from "@/components/analytics/StoryShareModal";
-import { generateWorkoutCoachMessage, shareToTelegramCoach, sendDirectCoachReport } from "@/lib/coach/telegramCoach";
+import { sendDirectCoachReport } from "@/lib/coach/telegramCoach";
 import { isCoachAccount } from "@/lib/auth/roles";
 import { useTranslation } from "@/lib/i18n";
 import { getLocalizedExerciseName } from "@/lib/i18n/exercises";
@@ -49,7 +46,6 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
     viewingWorkoutId,
     workouts,
     workoutElapsedSeconds,
-    getRealElapsedSeconds,
     pauseStopwatch,
     finishWorkout,
   } = useWorkoutStore();
@@ -82,8 +78,8 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
     triggerHaptic("selection");
   };
 
-  const [frozenDuration, setFrozenDuration] = useState<number>(0);
-  const [sendToCoach, setSendToCoach] = useState(false);
+  const [sendToCoachOverride, setSendToCoachOverride] = useState<boolean | null>(null);
+  const sendToCoach = sendToCoachOverride ?? !isCoach;
   const [isStoryModalOpen, setIsStoryModalOpen] = useState(false);
   const [isPublishingChallenge, setIsPublishingChallenge] = useState(false);
   const [publishedChallenge, setPublishedChallenge] = useState(false);
@@ -124,27 +120,20 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const tg = (window as any).Telegram?.WebApp;
-    if (!tg?.BackButton) return;
+    const backButton = window.Telegram?.WebApp?.BackButton;
+    if (!backButton) return;
 
     if (open) {
-      tg.BackButton.show();
+      backButton.show();
       const handleBack = () => onOpenChange(false);
-      tg.BackButton.onClick(handleBack);
+      backButton.onClick(handleBack);
       return () => {
-        tg.BackButton.offClick(handleBack);
-        tg.BackButton.hide();
+        backButton.offClick(handleBack);
+        backButton.hide();
       };
-    } else {
-      tg.BackButton.hide();
     }
+    backButton.hide();
   }, [open, onOpenChange]);
-
-  useEffect(() => {
-    if (open) {
-      setSendToCoach(!isCoach);
-    }
-  }, [open, isCoach]);
 
   const currentWorkout =
     (workoutId ? workouts.find((w) => w.id === workoutId) : null) ||
@@ -156,31 +145,20 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
   useEffect(() => {
     if (open) {
       pauseStopwatch();
-      const realDur = typeof getRealElapsedSeconds === "function" ? getRealElapsedSeconds() : workoutElapsedSeconds;
-      const calcDur = (currentWorkout?.completedAt && currentWorkout?.startedAt)
-        ? Math.round((new Date(currentWorkout.completedAt).getTime() - new Date(currentWorkout.startedAt).getTime()) / 1000)
-        : 0;
-      const dur =
-        realDur > 0
-          ? realDur
-          : (currentWorkout?.durationSeconds && currentWorkout.durationSeconds > 0)
-          ? currentWorkout.durationSeconds
-          : (calcDur > 0 ? calcDur : 1);
-      setFrozenDuration(dur);
-    } else {
-      setFrozenDuration(0);
     }
-  }, [open, currentWorkout]);
+  }, [open, pauseStopwatch]);
 
   const calcDurFallback = (currentWorkout?.completedAt && currentWorkout?.startedAt)
     ? Math.round((new Date(currentWorkout.completedAt).getTime() - new Date(currentWorkout.startedAt).getTime()) / 1000)
     : 0;
   const effectiveDuration =
-    frozenDuration > 0
-      ? frozenDuration
-      : (currentWorkout?.durationSeconds && currentWorkout.durationSeconds > 0)
+    workoutElapsedSeconds > 0
+      ? workoutElapsedSeconds
+      : currentWorkout?.durationSeconds && currentWorkout.durationSeconds > 0
       ? currentWorkout.durationSeconds
-      : (calcDurFallback > 0 ? calcDurFallback : 1);
+      : calcDurFallback > 0
+      ? calcDurFallback
+      : 1;
   const tonnage = currentWorkout
     ? calculateWorkoutTonnage(currentWorkout.supersets)
     : 0;
@@ -284,35 +262,61 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
       }
 
       const exercisesSummary = currentWorkout.supersets.flatMap((ss) =>
-        ss.exercises.map((ex) => ({
-          name: getLocalizedExerciseName(ex.exerciseId || ex.name, language, false),
-          weight: ex.sets[0]?.actualWeight ?? ex.sets[0]?.targetWeight ?? 0,
-          reps: ex.sets[0]?.actualReps ?? ex.sets[0]?.targetReps ?? 10,
-          setsCount: ex.sets.filter((s) => s.completed).length || ex.sets.length,
-          supersetLabel: ss.label,
-        }))
+        ss.exercises.map((ex) => {
+          const doneSets = ex.sets.filter((s) => s.completed);
+          const refSet = doneSets[0] || ex.sets[0];
+          return {
+            exerciseId: ex.exerciseId,
+            name: getLocalizedExerciseName(ex.exerciseId || ex.name, language, false),
+            weight: refSet?.actualWeight ?? refSet?.targetWeight ?? 0,
+            reps: refSet?.actualReps ?? refSet?.targetReps ?? 10,
+            setsCount: doneSets.length || ex.sets.length,
+            supersetLabel: ss.label,
+            sets: ex.sets.map((s) => ({
+              setNumber: s.setNumber,
+              targetWeight: s.targetWeight,
+              targetReps: s.targetReps,
+              actualWeight: s.actualWeight ?? s.targetWeight,
+              actualReps: s.actualReps ?? s.targetReps,
+              completed: Boolean(s.completed),
+            })),
+          };
+        })
       );
 
-      // Always record workout into Telegram Serverless dedicated SQLite
+      // Always record workout into Telegram Serverless SQLite cleanly
       const workoutReportPayload = {
-        traineeName: traineeName || linkedTelegramUser?.firstName || (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name) || "Атлет",
-        traineeUsername: linkedTelegramUser?.username || (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.username) || "",
-        telegramUserId: linkedTelegramUser?.id || (typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user?.id : undefined),
+        traineeName:
+          traineeName ||
+          linkedTelegramUser?.firstName ||
+          (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name) ||
+          "Атлет",
+        traineeUsername:
+          linkedTelegramUser?.username ||
+          (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.username) ||
+          "",
+        telegramUserId:
+          linkedTelegramUser?.id ||
+          (typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user?.id : undefined),
         workoutNumber: currentWorkout.workoutNumber || 1,
         microcycle: currentWorkout.microcycle || 1,
         durationSeconds: effectiveDuration,
         tonnageKg: tonnage,
         powerKgPerMin: power,
+        completedAt: new Date().toISOString(),
+        completedSets: totalCompletedSets,
         athleticScore: {
           score: athleticScore.score,
           tierKey: athleticScore.tierKey,
           tierLabel,
         },
-        latestMeasurement: measurements[0] ? {
-          weightKg: measurements[0].weightKg,
-          waistCm: measurements[0].waistCm,
-          bicepsCm: measurements[0].bicepsCm,
-        } : undefined,
+        latestMeasurement: measurements[0]
+          ? {
+              weightKg: measurements[0].weightKg,
+              waistCm: measurements[0].waistCm,
+              bicepsCm: measurements[0].bicepsCm,
+            }
+          : undefined,
         exercises: exercisesSummary,
         notes: fullNotes,
       };
@@ -321,14 +325,17 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
       try {
         const res = await sendDirectCoachReport({
           ...workoutReportPayload,
-          forceNotify: Boolean(sendToCoach && !isCoach),
+          silent: !sendToCoach,
+          forceNotify: Boolean(sendToCoach),
         });
-        reportSent = Boolean(res && sendToCoach && !isCoach);
+        reportSent = Boolean(res.saved && res.coachNotified && sendToCoach);
       } catch (err) {
         console.error("Direct coach send failed:", err);
+        reportSent = false;
       }
 
       onOpenChange(false);
+      setSendToCoachOverride(null);
       onFinished(reportSent);
     } finally {
       setIsFinishing(false);
@@ -336,24 +343,8 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
   };
 
   const handleClose = () => {
-    const fullNotes = buildFullNotes();
-    if (currentWorkout && fullNotes) {
-      finishWorkout(
-        fullNotes,
-        undefined,
-        weightIncrementKg,
-        soundEnabled,
-        hapticsEnabled,
-        effectiveDuration,
-        currentWorkout.id
-      );
-
-      if (typeof window !== "undefined") {
-        setTimeout(() => {
-          void syncAllStoresWithCloud({ forceUpload: true });
-        }, 50);
-      }
-    }
+    // Closing the finish modal keeps the session open (`in_progress`) so workouts never finish silently without report
+    setSendToCoachOverride(null);
     onOpenChange(false);
   };
 
@@ -578,27 +569,31 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
         </div>
 
         {/* Coach Direct Report */}
-        {!isCoach && (
-          <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-slate-950/60 border border-white/10 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={sendToCoach}
-              onChange={(e) => setSendToCoach(e.target.checked)}
-              className="h-4 w-4 rounded border-white/20 bg-slate-900 text-cyan-500 focus:ring-0"
-            />
-            <div className="min-w-0 flex-1">
-              <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                <Send className="h-3.5 w-3.5 text-cyan-400" />
-                <span>{t.workout.sendCoachButton}</span>
+        <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-slate-950/60 border border-white/10 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={sendToCoach}
+            onChange={(e) => setSendToCoachOverride(e.target.checked)}
+            className="h-4 w-4 rounded border-white/20 bg-slate-900 text-cyan-500 focus:ring-0"
+          />
+          <div className="min-w-0 flex-1">
+            <span className="text-xs font-bold text-white flex items-center gap-1.5">
+              <Send className="h-3.5 w-3.5 text-cyan-400" />
+              <span>
+                {isCoach
+                  ? (language === "uk" ? "Надіслати тест-звіт у мій Telegram" : language === "en" ? "Send test report to my Telegram" : "Отправить тест-отчет в мой Telegram")
+                  : t.workout.sendCoachButton}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5 truncate">
-                {language === "uk"
-                  ? `Прямий звіт тренеру @${(coachTelegramUsername || "OnyshchenkoSergey").replace("@", "")}`
-                  : `Прямой отчет тренеру @${(coachTelegramUsername || "OnyshchenkoSergey").replace("@", "")}`}
-              </span>
-            </div>
-          </label>
-        )}
+            </span>
+            <span className="text-[10px] text-slate-400 block mt-0.5 truncate">
+              {isCoach
+                ? (language === "uk" ? "Режим перевірки повідомлень тренера" : "Режим проверки уведомлений тренера")
+                : language === "uk"
+                ? `Прямий звіт тренеру @${(coachTelegramUsername || "OnyshchenkoSergey").replace("@", "")}`
+                : `Прямой отчет тренеру @${(coachTelegramUsername || "OnyshchenkoSergey").replace("@", "")}`}
+            </span>
+          </div>
+        </label>
 
         {/* Social Sharing & Community Challenge */}
         <div className="rounded-2xl bg-slate-950/80 border border-white/10 p-3 flex flex-col gap-2">

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { Ruler, Save } from "lucide-react";
 import { BodyMeasurement } from "@/types/body";
 import { useBodyStore } from "@/lib/store/useBodyStore";
@@ -30,78 +30,45 @@ export function BodyLogModal({
   const { t } = useTranslation();
 
   const isModalOpen = open ?? isOpen ?? false;
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     onOpenChange?.(false);
     onClose?.();
-  };
-
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
-  const [weightKg, setWeightKg] = useState("80.0");
-  const [chestCm, setChestCm] = useState("");
-  const [waistCm, setWaistCm] = useState("");
-  const [hipsCm, setHipsCm] = useState("");
-  const [bicepsCm, setBicepsCm] = useState("");
-  const [thighCm, setThighCm] = useState("");
-  const [notes, setNotes] = useState("");
-
-  useEffect(() => {
-    if (initialData) {
-      setDate(initialData.date);
-      setWeightKg(initialData.weightKg ? String(initialData.weightKg) : "");
-      setChestCm(initialData.chestCm ? String(initialData.chestCm) : "");
-      setWaistCm(initialData.waistCm ? String(initialData.waistCm) : "");
-      setHipsCm(initialData.hipsCm ? String(initialData.hipsCm) : "");
-      setBicepsCm(initialData.bicepsCm ? String(initialData.bicepsCm) : "");
-      setThighCm(initialData.thighCm ? String(initialData.thighCm) : "");
-      setNotes(initialData.notes || "");
-    } else {
-      setDate(new Date().toISOString().split("T")[0]);
-      setNotes("");
-    }
-  }, [initialData, isModalOpen]);
+  }, [onOpenChange, onClose]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const tg = (window as any).Telegram?.WebApp;
-    if (!tg?.BackButton) return;
+    const backButton = window.Telegram?.WebApp?.BackButton;
+    if (!backButton) return;
 
     if (isModalOpen) {
-      tg.BackButton.show();
+      backButton.show();
       const handleBack = () => handleClose();
-      tg.BackButton.onClick(handleBack);
+      backButton.onClick(handleBack);
       return () => {
-        tg.BackButton.offClick(handleBack);
-        tg.BackButton.hide();
+        backButton.offClick(handleBack);
+        backButton.hide();
       };
-    } else {
-      tg.BackButton.hide();
     }
-  }, [isModalOpen]);
+    backButton.hide();
+  }, [isModalOpen, handleClose]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const payload = {
-      date,
-      weightKg: parseFloat(weightKg) || 0,
-      chestCm: chestCm ? parseFloat(chestCm) : undefined,
-      waistCm: waistCm ? parseFloat(waistCm) : undefined,
-      hipsCm: hipsCm ? parseFloat(hipsCm) : undefined,
-      bicepsCm: bicepsCm ? parseFloat(bicepsCm) : undefined,
-      thighCm: thighCm ? parseFloat(thighCm) : undefined,
-      notes: notes.trim() || undefined,
-    };
-
+  const handleSave = (payload: Omit<BodyMeasurement, "id">) => {
+    let savedId = initialData?.id;
     if (initialData) {
       updateMeasurement(initialData.id, payload);
     } else {
-      addMeasurement(payload);
+      const created = addMeasurement(payload);
+      savedId = created.id;
     }
 
-    // Sync measurement to Telegram Serverless database in background
+    // Sync measurement to Telegram Serverless SQLite
     try {
       const settings = useSettingsStore.getState();
-      const telegramId = settings.linkedTelegramUser?.id || (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id;
+      const telegramId =
+        settings.linkedTelegramUser?.id || window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
       void syncMeasurement({
+        id: savedId,
+        clientId: savedId,
         ...payload,
         telegramId: telegramId ? Number(telegramId) : undefined,
         name: settings.traineeName || settings.linkedTelegramUser?.firstName,
@@ -126,6 +93,63 @@ export function BodyLogModal({
         </DialogDescription>
       </DialogHeader>
 
+      {isModalOpen && (
+        <BodyLogForm
+          key={`${initialData?.id ?? "new"}`}
+          initialData={initialData}
+          onSave={handleSave}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+function BodyLogForm({
+  initialData,
+  onSave,
+}: {
+  initialData?: BodyMeasurement | null;
+  onSave: (payload: Omit<BodyMeasurement, "id">) => void;
+}) {
+  const { t } = useTranslation();
+  const [date, setDate] = useState(
+    () => initialData?.date || new Date().toISOString().split("T")[0]
+  );
+  const [weightKg, setWeightKg] = useState(
+    () => (initialData?.weightKg ? String(initialData.weightKg) : "80.0")
+  );
+  const [chestCm, setChestCm] = useState(
+    () => (initialData?.chestCm ? String(initialData.chestCm) : "")
+  );
+  const [waistCm, setWaistCm] = useState(
+    () => (initialData?.waistCm ? String(initialData.waistCm) : "")
+  );
+  const [hipsCm, setHipsCm] = useState(
+    () => (initialData?.hipsCm ? String(initialData.hipsCm) : "")
+  );
+  const [bicepsCm, setBicepsCm] = useState(
+    () => (initialData?.bicepsCm ? String(initialData.bicepsCm) : "")
+  );
+  const [thighCm, setThighCm] = useState(
+    () => (initialData?.thighCm ? String(initialData.thighCm) : "")
+  );
+  const [notes, setNotes] = useState(() => initialData?.notes || "");
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave({
+      date,
+      weightKg: parseFloat(weightKg) || 0,
+      chestCm: chestCm ? parseFloat(chestCm) : undefined,
+      waistCm: waistCm ? parseFloat(waistCm) : undefined,
+      hipsCm: hipsCm ? parseFloat(hipsCm) : undefined,
+      bicepsCm: bicepsCm ? parseFloat(bicepsCm) : undefined,
+      thighCm: thighCm ? parseFloat(thighCm) : undefined,
+      notes: notes.trim() || undefined,
+    });
+  };
+
+  return (
       <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
         {/* Scrollable Fields */}
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1 py-1">
@@ -230,6 +254,5 @@ export function BodyLogModal({
           </Button>
         </div>
       </form>
-    </Dialog>
   );
 }

@@ -1,19 +1,20 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import QRCode from "qrcode";
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { WorkoutSession } from "@/types/smt";
+import { WorkoutSession, Superset, WorkoutExercise, SetRecord } from "@/types/smt";
 import { BodyMeasurement, AppLanguage } from "@/types/body";
-import { formatTime, formatDate } from "@/lib/utils";
-import { Download, Sparkles, Check, Zap, Trophy, Flame, Activity, Award, Dumbbell, Share2, X, Camera, Send } from "lucide-react";
+import { formatTime } from "@/lib/utils";
+import { Check, Zap, Trophy, Flame, Activity, Award, Dumbbell, X, Camera, Send } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { getLocalizedExerciseName } from "@/lib/i18n/exercises";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
 import { calculateAthleticScore } from "@/lib/scoring/athleticScore";
 import { triggerHaptic, getTelegramUser } from "@/lib/tma/telegram";
+import { callTelegramServerless } from "@/lib/tma/sync";
 
 export interface PrepStoryData {
   prepSessionNumber: number;
@@ -50,14 +51,29 @@ export type StoryTemplateType =
   | "prep_step"
   | "prep_grad";
 
-export function StoryShareModal({
+export function StoryShareModal(props: StoryShareModalProps) {
+  if (!props.open || !props.workout) return null;
+  return (
+    <StoryShareModalContent
+      key={`${props.workout.id}-${props.initialTemplate ?? "auto"}-${props.prepData?.prepSessionNumber ?? "w"}`}
+      {...props}
+      workout={props.workout}
+    />
+  );
+}
+
+interface StoryShareModalContentProps extends StoryShareModalProps {
+  workout: WorkoutSession;
+}
+
+function StoryShareModalContent({
   open,
   onOpenChange,
   workout,
   latestMeasurement,
   prepData,
   initialTemplate,
-}: StoryShareModalProps) {
+}: StoryShareModalContentProps) {
   const { t, language } = useTranslation();
   const { storyBotUsername, gender, userAge } = useSettingsStore();
   const { workouts } = useWorkoutStore();
@@ -65,23 +81,11 @@ export function StoryShareModal({
     initialTemplate || (prepData?.isGraduation ? "prep_grad" : prepData ? "prep_step" : "power")
   );
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSentSuccessOpen, setIsSentSuccessOpen] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [showFullPreview, setShowFullPreview] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setIsSentSuccessOpen(false);
-      setSendError(null);
-      if (initialTemplate) {
-        setSelectedTemplate(initialTemplate);
-      } else if (prepData?.isGraduation) {
-        setSelectedTemplate("prep_grad");
-      } else if (prepData) {
-        setSelectedTemplate("prep_step");
-      }
-    }
-  }, [open, initialTemplate, prepData]);
-
-  if (!workout) return null;
 
   const calcDurFallback = (workout.completedAt && workout.startedAt)
     ? Math.round((new Date(workout.completedAt).getTime() - new Date(workout.startedAt).getTime()) / 1000)
@@ -125,22 +129,6 @@ export function StoryShareModal({
       ? t.scoring.tierPowerMaster
       : t.scoring.tierActive;
 
-  // Extract key exercises (Top 3)
-  const exercisesSummary = workout.supersets
-    .flatMap((ss) => ss.exercises)
-    .slice(0, 4)
-    .map((ex) => {
-      const weight = ex.sets[0]?.actualWeight ?? ex.sets[0]?.targetWeight ?? 0;
-      const reps = ex.sets[0]?.actualReps ?? ex.sets[0]?.targetReps ?? 10;
-      const totalSets = ex.sets.filter((s) => s.completed).length || ex.sets.length;
-      return {
-        name: getLocalizedExerciseName(ex.exerciseId || ex.name, language, false),
-        detail: `${weight} ${t.common.kg} × ${reps} ${t.common.reps} (${totalSets} ${t.common.sets})`,
-        weight,
-        reps,
-      };
-    });
-
   // Calculate comparison with previous microcycle if available
   const prevWorkout = workouts.find((w) => w.workoutNumber === workout.workoutNumber - 9);
   const prevTonnage = prevWorkout?.tonnageKg || (tonnage > 0 ? Math.round(tonnage * 0.92) : 0);
@@ -158,7 +146,7 @@ export function StoryShareModal({
       ? storyBotUsername
       : "@athletic_smt_bot";
 
-  const renderCanvas = async () => {
+  const renderCanvas = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -174,7 +162,7 @@ export function StoryShareModal({
     // --- QR Code generation ---
     // Build deep-link to bot with start param = username for tracking
     const tgUser = typeof window !== "undefined"
-      ? (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.username || ""
+      ? window.Telegram?.WebApp?.initDataUnsafe?.user?.username || ""
       : "";
     const cleanBotName = botHandle.startsWith("@") ? botHandle.slice(1) : botHandle;
     const qrUrl = tgUser
@@ -1091,18 +1079,31 @@ export function StoryShareModal({
       // Bottom Promo Banner
       drawPromoBanner(ctx, botHandle, "Забирай СМТ-трекер у Telegram:", "#f59e0b", qrImg);
     }
-  };
+  }, [
+    athleteWeight,
+    athleticScore,
+    botHandle,
+    dateStr,
+    durationStr,
+    language,
+    latestMeasurement,
+    power,
+    prepData,
+    selectedTemplate,
+    t,
+    tierTitle,
+    tonnage,
+    tonnageDelta,
+    tonnagePercent,
+    totalCompletedSets,
+    workout,
+  ]);
 
   useEffect(() => {
     if (open) {
       void renderCanvas();
     }
-  }, [open, selectedTemplate, workout, language, athleticScore.score, prepData]);
-
-  const [isSentSuccessOpen, setIsSentSuccessOpen] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [showFullPreview, setShowFullPreview] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  }, [open, renderCanvas]);
 
   const handleSendToBot = async () => {
     const canvas = canvasRef.current;
@@ -1145,26 +1146,20 @@ export function StoryShareModal({
         return;
       }
 
-      const res = await fetch("/api/story/share", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chatId: tgUserId,
-          photoBase64: dataUrl,
-          workoutNumber: workout.workoutNumber,
-          template: selectedTemplate,
-          language: language,
-        }),
+      const data = await callTelegramServerless("shareStory", {
+        photoBase64: dataUrl,
+        workoutNumber: workout.workoutNumber,
+        template: selectedTemplate,
+        language: language,
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Failed to send photo");
+      if (!data || !data.ok) {
+        throw new Error(data?.error || "Failed to send photo");
       }
 
       triggerHaptic("success");
       setIsSentSuccessOpen(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Story send error:", err);
       // Fallback: download locally
       try {
@@ -1190,7 +1185,7 @@ export function StoryShareModal({
 
   const handleGoToChat = () => {
     triggerHaptic("medium");
-    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+    const tg = typeof window !== "undefined" ? window.Telegram?.WebApp : null;
     if (tg?.close) {
       // In Telegram Mini App, closing the webview brings the user directly to the bot chat underneath
       tg.close();
@@ -1688,8 +1683,9 @@ function drawRestStrip(
   durationStr: string,
   restLabel: string,
   timeLabel: string,
-  accentColor: string
+  _accentColor: string
 ) {
+  void _accentColor;
   ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
   ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
   ctx.lineWidth = 2;
@@ -1712,7 +1708,7 @@ function drawExercisesSection(
   y: number,
   w: number,
   h: number,
-  supersets: any[],
+  supersets: Superset[],
   language: AppLanguage,
   sectionTitle: string,
   t: { common: { kg: string; reps: string; sets: string } },
@@ -1764,11 +1760,11 @@ function drawExercisesSection(
     ctx.fillText(`• відпочинок 30с`, x + 185, ssY + 28);
 
     // Exercises inside this superset
-    ss.exercises.forEach((ex: any, exIdx: number) => {
+    ss.exercises.forEach((ex: WorkoutExercise, exIdx: number) => {
       const exY = ssY + 62 + exIdx * 42;
       const weight = ex.sets[0]?.actualWeight ?? ex.sets[0]?.targetWeight ?? 0;
       const reps = ex.sets[0]?.actualReps ?? ex.sets[0]?.targetReps ?? 10;
-      const completedSets = ex.sets.filter((s: any) => s.completed).length || ex.sets.length;
+      const completedSets = ex.sets.filter((s: SetRecord) => s.completed).length || ex.sets.length;
       const exName = getLocalizedExerciseName(ex.exerciseId || ex.name, language, false);
 
       // Exercise name (left)

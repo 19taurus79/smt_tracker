@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import {
   Settings,
@@ -11,15 +11,10 @@ import {
   RotateCcw,
   Sparkles,
   CheckCircle2,
-  Info,
   Timer,
-  Scale,
   BookOpen,
-  Smartphone,
-  Sun,
   User,
   Globe,
-  Share2,
   Crown,
   Link as LinkIcon,
   Unlink,
@@ -27,11 +22,10 @@ import {
   Send,
   Copy,
   ArrowRightLeft,
-  FileJson,
   Cloud,
   RefreshCw,
 } from "lucide-react";
-import { MASTER_COACH_USERNAME, isCoachAccount, generateTelegramLinkUrl } from "@/lib/auth/roles";
+import { MASTER_COACH_USERNAME, isCoachAccount } from "@/lib/auth/roles";
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
 import { useBodyStore } from "@/lib/store/useBodyStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
@@ -39,13 +33,14 @@ import { usePrepStore } from "@/lib/store/usePrepStore";
 import { soundPlayer } from "@/lib/audio/sound";
 import { triggerHaptic, isTelegramWebApp } from "@/lib/tma/telegram";
 import { syncAllStoresWithCloud, isCloudStorageAvailable } from "@/lib/tma/cloudStorage";
-import { shareToTelegramCoach } from "@/lib/coach/telegramCoach";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { useSyncStatusStore } from "@/lib/tma/reconcile";
+import { Card, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { HelpModal } from "@/components/help/HelpModal";
 import { useTranslation } from "@/lib/i18n";
 import { AppLanguage } from "@/types/body";
+import { WorkoutExercise, WorkoutSession, SetRecord, Superset } from "@/types/smt";
 
 export default function SettingsPage() {
   const { t, language, setLanguage } = useTranslation();
@@ -92,10 +87,14 @@ export default function SettingsPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [notification, setNotification] = useState<string | null>(null);
-  const [mounted, setMounted] = useState(false);
+
+  const showToast = useCallback((msg: string) => {
+    setNotification(msg);
+    setTimeout(() => setNotification(null), 3500);
+  }, []);
 
   useEffect(() => {
-    setMounted(true);
+    let authToastTimer: ReturnType<typeof setTimeout> | null = null;
 
     // 1. Direct login if opened inside Telegram TMA
     if (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user) {
@@ -133,23 +132,24 @@ export default function SettingsPage() {
           if (!isCoach) {
             setCoachTelegramUsername(MASTER_COACH_USERNAME);
           }
-          showToast(
+          const toastMessage =
             language === "uk"
               ? "🎉 Telegram успішно підключено до вашого PWA!"
               : language === "en"
               ? "🎉 Telegram linked successfully to your PWA!"
-              : "🎉 Telegram успешно подключен к вашему PWA!"
-          );
+              : "🎉 Telegram успешно подключен к вашему PWA!";
+          authToastTimer = setTimeout(() => {
+            showToast(toastMessage);
+          }, 0);
           window.history.replaceState({}, document.title, window.location.pathname);
         }
       }
     }
-  }, []);
 
-  const showToast = (msg: string) => {
-    setNotification(msg);
-    setTimeout(() => setNotification(null), 3500);
-  };
+    return () => {
+      if (authToastTimer) clearTimeout(authToastTimer);
+    };
+  }, [language, linkTelegramAccount, setCoachTelegramUsername, showToast]);
 
   // Экспорт данных в JSON
   const handleExportJSON = () => {
@@ -276,30 +276,30 @@ export default function SettingsPage() {
       }
 
       // Count ONLY actually completed workouts, NOT the planned/upcoming 36 workouts of the template!
-      const rawWorkouts = (parsed.workouts && Array.isArray(parsed.workouts)) ? parsed.workouts : [];
-      const completedWorkouts = rawWorkouts.filter((w: { status?: string; completedAt?: string; durationSeconds?: number; supersets?: Array<{ exercises?: Array<{ sets?: Array<{ completed?: boolean }> }> }> }) => 
-        w.status === "completed" || 
-        Boolean(w.completedAt) || 
+      const rawWorkouts: WorkoutSession[] = parsed.workouts && Array.isArray(parsed.workouts) ? parsed.workouts : [];
+      const completedWorkouts = rawWorkouts.filter((w) =>
+        w.status === "completed" ||
+        Boolean(w.completedAt) ||
         (typeof w.durationSeconds === "number" && w.durationSeconds > 0) ||
         (w.supersets && w.supersets.some((ss) => ss.exercises?.some((ex) => ex.sets?.some((s) => s.completed))))
       );
 
       const totalCompletedCount = completedWorkouts.length;
       const lastCompletedWorkout = completedWorkouts.length > 0
-        ? completedWorkouts.reduce((max: any, w: any) => (w.workoutNumber > (max?.workoutNumber || 0) ? w : max), completedWorkouts[0])
+        ? completedWorkouts.reduce((max: WorkoutSession | null, w: WorkoutSession) => (w.workoutNumber > (max?.workoutNumber || 0) ? w : max), completedWorkouts[0])
         : null;
 
       const currentMicrocycle = lastCompletedWorkout?.microcycle || 1;
       const latestM = parsed.measurements && parsed.measurements.length > 0 ? parsed.measurements[0] : null;
-      const totalTonnage = completedWorkouts.reduce((acc: number, w: { tonnageKg?: number }) => acc + (w.tonnageKg || 0), 0);
+      const totalTonnage = completedWorkouts.reduce((acc: number, w) => acc + (w.tonnageKg || 0), 0);
 
-      const serializedWorkouts = completedWorkouts.map((w: any) => {
-        const exercisesList = (w.supersets || []).flatMap((ss: any) =>
-          (ss.exercises || []).map((ex: any) => ({
+      const serializedWorkouts = completedWorkouts.map((w: WorkoutSession) => {
+        const exercisesList = (w.supersets || []).flatMap((ss: Superset) =>
+          (ss.exercises || []).map((ex: WorkoutExercise) => ({
             name: ex.name,
             weight: ex.sets?.[0]?.actualWeight ?? ex.sets?.[0]?.targetWeight ?? 0,
             reps: ex.sets?.[0]?.actualReps ?? ex.sets?.[0]?.targetReps ?? 10,
-            setsCount: ex.sets?.filter((s: any) => s.completed).length || ex.sets?.length || 4,
+            setsCount: ex.sets?.filter((s: SetRecord) => s.completed).length || ex.sets?.length || 4,
             supersetLabel: ss.label,
           }))
         );
@@ -320,12 +320,16 @@ export default function SettingsPage() {
       });
 
       if (typeof window !== "undefined") {
-        const tgUser = (window.Telegram?.WebApp as any)?.initDataUnsafe?.user;
-        const effectiveUser = linkedTelegramUser || tgUser;
+        const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+        const effectiveUser = linkedTelegramUser || (tgUser ? {
+          id: tgUser.id,
+          username: tgUser.username,
+          firstName: tgUser.first_name,
+        } : null);
         if (effectiveUser) {
           const userKey = effectiveUser.id || effectiveUser.username;
           localStorage.setItem(`smt_transfer_done_${userKey}`, "1");
-          const athleteDisplayName = traineeName || effectiveUser.first_name || (effectiveUser as any).firstName || "Атлет";
+          const athleteDisplayName = traineeName || effectiveUser.firstName || "Атлет";
           import("@/lib/tma/sync").then(({ syncTraineeTransfer }) => {
             syncTraineeTransfer({
               name: athleteDisplayName,
@@ -392,11 +396,12 @@ export default function SettingsPage() {
       triggerHaptic("success");
       setSyncResultText(res.message);
       showToast(res.message);
-    } catch (e: any) {
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : null;
       setSyncResultText(
         language === "uk"
-          ? `⚠️ Помилка синхронізації: ${e?.message || "Невідомо"}`
-          : `⚠️ Ошибка синхронизации: ${e?.message || "Неизвестно"}`
+          ? `⚠️ Помилка синхронізації: ${msg || "Невідомо"}`
+          : `⚠️ Ошибка синхронизации: ${msg || "Неизвестно"}`
       );
       triggerHaptic("warning");
     } finally {
@@ -404,8 +409,7 @@ export default function SettingsPage() {
     }
   };
 
-  const inTelegram = mounted ? isTelegramWebApp() : false;
-  const tgUser = mounted && typeof window !== "undefined" ? (window as any).Telegram?.WebApp?.initDataUnsafe?.user : null;
+  void isTelegramWebApp;
 
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
@@ -1005,6 +1009,8 @@ export default function SettingsPage() {
               : "Выполнено тренировок в системе: " + workouts.filter((w) => w.status === "completed").length}
           </span>
         </div>
+
+        <SyncHealthFooter language={language} />
       </Card>
 
       {/* 6. Backup and JSON */}
@@ -1372,6 +1378,56 @@ export default function SettingsPage() {
 
       {/* Help Modal */}
       <HelpModal isOpen={isHelpModalOpen} onClose={() => setIsHelpModalOpen(false)} />
+    </div>
+  );
+}
+
+function SyncHealthFooter({ language }: { language: AppLanguage }) {
+  const {
+    status,
+    lastSyncedAt,
+    reconciledWorkoutsCount,
+    reconciledMeasurementsCount,
+    pendingQueueCount,
+    lastMessage,
+    lastError,
+  } = useSyncStatusStore();
+
+  const statusLabel =
+    status === "syncing"
+      ? language === "en" ? "Reconciling..." : "Звірка даних..."
+      : status === "synced"
+      ? language === "en" ? "Synced with server" : "Синхронізовано з тренером"
+      : status === "offline"
+      ? language === "en" ? "Offline queue active" : "Офлайн-черга"
+      : status === "error"
+      ? language === "en" ? "Sync warning" : "Помилка звірки"
+      : language === "en" ? "Ready" : "Готово";
+
+  return (
+    <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400 space-y-1">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span>
+          Статус: <strong className="text-slate-200">{statusLabel}</strong>
+          {pendingQueueCount > 0 && (
+            <span className="ml-2 text-amber-300 font-semibold">
+              (у черзі: {pendingQueueCount})
+            </span>
+          )}
+        </span>
+        {lastSyncedAt && (
+          <span className="font-mono text-[10px] text-slate-500">
+            {new Date(lastSyncedAt).toLocaleTimeString()}
+          </span>
+        )}
+      </div>
+      {(reconciledWorkoutsCount > 0 || reconciledMeasurementsCount > 0) && (
+        <div className="text-emerald-300 font-medium">
+          Досинхронізовано з пристрою: {reconciledWorkoutsCount} трен., {reconciledMeasurementsCount} зам.
+        </div>
+      )}
+      {lastError && <div className="text-rose-300">{lastError}</div>}
+      {!lastError && lastMessage && <div className="text-slate-400">{lastMessage}</div>}
     </div>
   );
 }

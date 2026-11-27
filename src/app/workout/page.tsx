@@ -32,6 +32,7 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { useTranslation } from "@/lib/i18n";
 import { formatWorkoutTitle } from "@/lib/i18n/exercises";
+import { useIsMounted } from "@/lib/hooks/useIsMounted";
 
 function WorkoutContent() {
   const router = useRouter();
@@ -69,11 +70,13 @@ function WorkoutContent() {
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [wasReportSentToCoach, setWasReportSentToCoach] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
-  const [isConflictModalOpen, setIsConflictModalOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [dismissedConflictId, setDismissedConflictId] = useState<string | null>(null);
+  const mounted = useIsMounted();
 
   useEffect(() => {
-    setMounted(true);
+    import("@/lib/store/useRecommendationStore")
+      .then(({ useRecommendationStore }) => useRecommendationStore.getState().fetchRecommendations())
+      .catch(() => {});
   }, []);
 
   // Synchronize target workout from URL query if present
@@ -130,13 +133,9 @@ function WorkoutContent() {
       (w) => w.id !== currentWorkout.id && (w.id === activeWorkoutId || w.status === "in_progress")
     );
 
-  useEffect(() => {
-    if (conflictingActiveWorkout) {
-      setIsConflictModalOpen(true);
-    } else {
-      setIsConflictModalOpen(false);
-    }
-  }, [conflictingActiveWorkout?.id]);
+  const isConflictModalOpen = Boolean(
+    conflictingActiveWorkout && dismissedConflictId !== conflictingActiveWorkout.id
+  );
 
   const isCurrentActive =
     !!currentWorkout &&
@@ -434,6 +433,34 @@ function WorkoutContent() {
         </div>
       )}
 
+      {/* Coach Recommendation Plan Banner (when Coach assigned custom weights/sets/rest) */}
+      {currentWorkout.coachRecommendationId && !isCompleted && (
+        <div className="rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-950/35 via-slate-900 to-emerald-950/25 p-3 sm:p-4 space-y-1.5 shadow-md">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs sm:text-sm font-black text-amber-300 flex items-center gap-1.5">
+              <span>🎯</span>
+              <span>
+                {language === "en"
+                  ? "Coach Custom Plan Applied"
+                  : language === "ru"
+                  ? "Применен персональный план от тренера"
+                  : "Застосовано персональний план тренера"}
+              </span>
+            </span>
+            {currentWorkout.coachRestSeconds && (
+              <Badge className="bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[10px] font-bold">
+                ⏱ {language === "en" ? "Coach rest" : "Відпочинок"}: {currentWorkout.coachRestSeconds}с
+              </Badge>
+            )}
+          </div>
+          {currentWorkout.coachNote && (
+            <p className="text-xs text-slate-200 leading-relaxed italic">
+              &ldquo;{currentWorkout.coachNote}&rdquo;
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Supersets List */}
       <div className="space-y-3.5">
         {currentWorkout.supersets.map((superset) => (
@@ -576,21 +603,27 @@ function WorkoutContent() {
       {conflictingActiveWorkout && (
         <ActiveWorkoutConflictModal
           open={isConflictModalOpen}
-          onOpenChange={setIsConflictModalOpen}
+          onOpenChange={(val) => {
+            if (!val) {
+              setDismissedConflictId(conflictingActiveWorkout.id);
+            } else {
+              setDismissedConflictId(null);
+            }
+          }}
           activeWorkout={conflictingActiveWorkout}
           targetWorkout={currentWorkout}
           onGoToActive={() => {
-            setIsConflictModalOpen(false);
+            setDismissedConflictId(conflictingActiveWorkout.id);
             setViewingWorkoutId(conflictingActiveWorkout.id);
             router.push(`/workout?id=${conflictingActiveWorkout.id}`);
           }}
           onFinishActive={() => {
-            setIsConflictModalOpen(false);
+            setDismissedConflictId(conflictingActiveWorkout.id);
             setActiveFinishTargetId(conflictingActiveWorkout.id);
             setIsFinishModalOpen(true);
           }}
           onResetActiveAndSwitch={() => {
-            setIsConflictModalOpen(false);
+            setDismissedConflictId(conflictingActiveWorkout.id);
             resetWorkout(conflictingActiveWorkout.id);
             startWorkout(currentWorkout.id);
           }}

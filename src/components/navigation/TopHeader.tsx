@@ -6,8 +6,7 @@ import { Dumbbell, Timer, HelpCircle, Crown } from "lucide-react";
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { formatTime } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
-import { isTelegramWebApp, initTelegramWebApp } from "@/lib/tma/telegram";
+import { isTelegramWebApp, initTelegramWebApp, ensureTelegramSdkReady } from "@/lib/tma/telegram";
 import { HelpModal } from "@/components/help/HelpModal";
 import { useTranslation } from "@/lib/i18n";
 import { formatWorkoutTitle } from "@/lib/i18n/exercises";
@@ -17,33 +16,48 @@ export function TopHeader() {
   const { t, language } = useTranslation();
   const { activeWorkoutId, workoutElapsedSeconds, workouts } = useWorkoutStore();
   const { userRole, linkedTelegramUser, traineeName } = useSettingsStore();
-  const [inTelegram, setInTelegram] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
 
   useEffect(() => {
-    initTelegramWebApp();
-    setInTelegram(isTelegramWebApp());
+    const initHeader = async () => {
+      await ensureTelegramSdkReady();
+      initTelegramWebApp();
+      void isTelegramWebApp();
 
-    if (typeof window !== "undefined") {
-      const tgUser = (window.Telegram?.WebApp as any)?.initDataUnsafe?.user;
-      const effectiveUser = linkedTelegramUser || tgUser;
-      if (effectiveUser && userRole !== "coach" && !isCoachAccount(effectiveUser.username, effectiveUser.id)) {
-        const leadKey = `smt_lead_registered_${effectiveUser.id || effectiveUser.username}`;
-        const athleteDisplayName = traineeName || effectiveUser.first_name || (effectiveUser as any).firstName || "Атлет";
+      if (typeof window !== "undefined") {
+        const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+        const effectiveUser = linkedTelegramUser
+          ? {
+              id: linkedTelegramUser.id,
+              username: linkedTelegramUser.username,
+              firstName: linkedTelegramUser.firstName,
+            }
+          : tgUser
+          ? {
+              id: tgUser.id,
+              username: tgUser.username,
+              firstName: tgUser.first_name,
+            }
+          : null;
+        if (effectiveUser && userRole !== "coach" && !isCoachAccount(effectiveUser.username, effectiveUser.id)) {
+          const leadKey = `smt_lead_registered_${effectiveUser.id || effectiveUser.username}`;
+          const athleteDisplayName = traineeName || effectiveUser.firstName || "Атлет";
 
-        // 1. Initial lead registration
-        if (!localStorage.getItem(leadKey)) {
-          localStorage.setItem(leadKey, "1");
-          import("@/lib/tma/sync").then(({ syncTrainee }) => {
-            syncTrainee({
+          if (!localStorage.getItem(leadKey)) {
+            const { syncTrainee } = await import("@/lib/tma/sync");
+            const res = await syncTrainee({
               name: athleteDisplayName,
               username: effectiveUser.username || "",
               telegramUserId: effectiveUser.id,
-            }).catch(() => {});
-          });
+            });
+            if (res.saved) {
+              localStorage.setItem(leadKey, "1");
+            }
+          }
         }
       }
-    }
+    };
+    void initHeader();
   }, [linkedTelegramUser, userRole, traineeName]);
 
   const activeWorkout = workouts.find((w) => w.id === activeWorkoutId);

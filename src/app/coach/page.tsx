@@ -16,7 +16,6 @@ import {
   Flame,
   FileText,
   Share2,
-  Copy,
   Check,
   Ban,
   Unlock,
@@ -29,9 +28,9 @@ import {
   RefreshCw,
   Database,
 } from "lucide-react";
-import { useCoachStore, TraineeProfile, TraineeStatusFilter } from "@/lib/store/useCoachStore";
+import { useCoachStore, TraineeProfile } from "@/lib/store/useCoachStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
-import { isCoachAccount, MASTER_COACH_USERNAME, BOT_USERNAME } from "@/lib/auth/roles";
+import { MASTER_COACH_USERNAME, BOT_USERNAME } from "@/lib/auth/roles";
 import { TraineeDetailModal } from "@/components/coach/TraineeDetailModal";
 import { CoachAnalyticsView } from "@/components/coach/CoachAnalyticsView";
 import { EditTraineeModal } from "@/components/coach/EditTraineeModal";
@@ -92,10 +91,14 @@ export default function CoachDashboardPage() {
     resetToDefaultTrainees,
     fetchServerTrainees,
     isLoadingServer,
+    serverError,
+    lastSyncedAt,
+    isDemoMode,
   } = useCoachStore();
 
   const { userRole, linkedTelegramUser } = useSettingsStore();
-  const isCoach = userRole === "coach" || isCoachAccount(linkedTelegramUser?.username, linkedTelegramUser?.id);
+  void userRole;
+  void linkedTelegramUser;
 
   const [selectedTrainee, setSelectedTrainee] = useState<TraineeProfile | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
@@ -105,22 +108,22 @@ export default function CoachDashboardPage() {
   const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
-    fetchServerTrainees();
+    void fetchServerTrainees();
 
     const handleFocus = () => {
-      fetchServerTrainees();
+      void fetchServerTrainees();
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        fetchServerTrainees();
+        void fetchServerTrainees();
       }
     };
 
     // Auto-refresh interval (every 15s while page is visible)
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
-        fetchServerTrainees();
+        void fetchServerTrainees();
       }
     }, 15000);
 
@@ -132,7 +135,7 @@ export default function CoachDashboardPage() {
       window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [fetchServerTrainees]);
+  }, [fetchServerTrainees, linkedTelegramUser?.id]);
 
   // Delete Trainee Modal
   const [traineeToDelete, setTraineeToDelete] = useState<TraineeProfile | null>(null);
@@ -304,6 +307,11 @@ export default function CoachDashboardPage() {
                 <span>ГОЛОВНИЙ ТРЕНЕР</span>
               </span>
               <span className="text-xs text-slate-400 font-medium">@{MASTER_COACH_USERNAME}</span>
+              {lastSyncedAt && (
+                <span className="text-[11px] font-mono text-emerald-400/90">
+                  • Оновлено: {new Date(lastSyncedAt).toLocaleTimeString()}
+                </span>
+              )}
             </div>
             <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
               Кабінет керування підопічними
@@ -435,6 +443,41 @@ export default function CoachDashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* Honest Server Error / Demo Banner */}
+      {serverError && (
+        <div className="rounded-2xl border border-rose-500/40 bg-rose-950/35 p-3.5 text-xs text-rose-200 flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-rose-300">Помилка завантаження реальних даних</p>
+              <p className="text-rose-200/90 mt-0.5">{serverError}</p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void fetchServerTrainees()}
+            className="border-rose-400/40 text-rose-200 hover:bg-rose-500/20 text-xs shrink-0"
+          >
+            Повторити
+          </Button>
+        </div>
+      )}
+
+      {isDemoMode && (
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200 flex items-center justify-between gap-2">
+          <span>⚠️ Увімкнено демонстраційний режим (показано тестові картки атлетів).</span>
+          <button
+            type="button"
+            onClick={() => clearAllTrainees()}
+            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold shrink-0"
+          >
+            Вимкнути демо
+          </button>
+        </div>
+      )}
 
       {/* Mode Switcher: Roster vs Analytics */}
       <div className="flex p-1 rounded-2xl bg-slate-900/90 border border-white/10 shadow-lg backdrop-blur-md">
@@ -827,7 +870,7 @@ export default function CoachDashboardPage() {
                           isNoteExpanded ? "" : "line-clamp-2"
                         }`}
                       >
-                        "{trainee.coachNotes}"
+                        &ldquo;{trainee.coachNotes}&rdquo;
                       </p>
                     </div>
                   ) : (
@@ -874,7 +917,7 @@ export default function CoachDashboardPage() {
                       onClick={() => handleOpenDetail(trainee)}
                       className="h-9 w-full rounded-xl border border-white/15 bg-white/5 hover:bg-emerald-500/15 hover:border-emerald-500/40 hover:text-emerald-300 text-white text-xs font-bold flex items-center justify-center gap-1 transition-all"
                     >
-                      <span>Досьє</span>
+                      <span>Досьє{(trainee.recommendations || []).length > 0 ? ` • 🎯${trainee.recommendations!.length}` : ""}</span>
                       <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     </button>
                   )}

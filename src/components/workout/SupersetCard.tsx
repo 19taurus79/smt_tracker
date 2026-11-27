@@ -54,6 +54,7 @@ export function SupersetCard({ workoutId, superset }: SupersetCardProps) {
 
   const currentWorkout = workouts.find((w) => w.id === workoutId);
   const isActive = activeWorkoutId === workoutId && currentWorkout?.status === "in_progress";
+  const effectiveRestSeconds = currentWorkout?.coachRestSeconds || defaultRestSeconds;
 
   const isSingle = superset.type === "single" || superset.exercises.length === 1;
 
@@ -83,8 +84,8 @@ export function SupersetCard({ workoutId, superset }: SupersetCardProps) {
     : `Суперсет ${supersetNumberMatch}`;
 
   const restSubtitleText = isSingle
-    ? `${language === "en" ? "Rest" : language === "ru" ? "Отдых" : "Відпочинок"} ${defaultRestSeconds}с`
-    : `${language === "en" ? "Rest" : language === "ru" ? "Отдых" : "Відпочинок"} ${defaultRestSeconds}с ${language === "en" ? "after round" : language === "ru" ? "после раунда" : "після кола"}`;
+    ? `${language === "en" ? "Rest" : language === "ru" ? "Отдых" : "Відпочинок"} ${effectiveRestSeconds}с`
+    : `${language === "en" ? "Rest" : language === "ru" ? "Отдых" : "Відпочинок"} ${effectiveRestSeconds}с ${language === "en" ? "after round" : language === "ru" ? "после раунда" : "після кола"}`;
 
   const transitionText =
     language === "uk"
@@ -426,6 +427,22 @@ export function SupersetCard({ workoutId, superset }: SupersetCardProps) {
       </CardHeader>
 
       <CardContent className="p-2 sm:p-3.5 space-y-2.5">
+        {/* Coach per-exercise hints if assigned */}
+        {superset.exercises.some((ex) => ex.coachNote) && (
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 space-y-0.5">
+            {superset.exercises
+              .filter((ex) => ex.coachNote)
+              .map((ex) => (
+                <div key={`note-${ex.exerciseId}`}>
+                  <strong className="text-amber-300">
+                    🎯 {getLocalizedExerciseName(ex.name, language, true)}:
+                  </strong>{" "}
+                  <span>{ex.coachNote}</span>
+                </div>
+              ))}
+          </div>
+        )}
+
         {isSingle ? (
           /* Single Exercise: sequential sets with SetRow */
           <div className="space-y-1.5">
@@ -547,7 +564,7 @@ export function SupersetCard({ workoutId, superset }: SupersetCardProps) {
                           workoutId,
                           superset.id,
                           roundNum,
-                          defaultRestSeconds,
+                          effectiveRestSeconds,
                           soundEnabled,
                           hapticsEnabled
                         )
@@ -585,10 +602,10 @@ export function SupersetCard({ workoutId, superset }: SupersetCardProps) {
                           <Check className="h-3.5 w-3.5" />
                           <span>
                             {language === "uk"
-                              ? `Зарахувати Коло ${roundNum} • Відпочинок ${defaultRestSeconds}с`
+                              ? `Зарахувати Коло ${roundNum} • Відпочинок ${effectiveRestSeconds}с`
                               : language === "en"
-                              ? `Complete Round ${roundNum} • Rest ${defaultRestSeconds}s`
-                              : `Засчитать Круг ${roundNum} • Отдых ${defaultRestSeconds}с`}
+                              ? `Complete Round ${roundNum} • Rest ${effectiveRestSeconds}s`
+                              : `Засчитать Круг ${roundNum} • Отдых ${effectiveRestSeconds}с`}
                           </span>
                         </span>
                       )}

@@ -2,12 +2,8 @@
 
 import React, { useState } from "react";
 import {
-  X,
   Calendar,
-  Clock,
   Dumbbell,
-  Zap,
-  TrendingUp,
   MessageCircle,
   FileEdit,
   Save,
@@ -21,6 +17,7 @@ import {
   Scale,
   Sparkles,
   Layers,
+  Target,
 } from "lucide-react";
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -28,6 +25,7 @@ import { TraineeProfile, useCoachStore } from "@/lib/store/useCoachStore";
 import { formatTime, formatDate } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { EditTraineeModal } from "./EditTraineeModal";
+import { CoachPlanBuilder } from "./CoachPlanBuilder";
 interface ExerciseItem {
   name: string;
   weight: number;
@@ -127,35 +125,31 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
       ? "Власна вага"
       : "Свой вес";
 
-  const [activeTab, setActiveTab] = useState<"workouts" | "body" | "notes">("workouts");
-  const [editedNotes, setEditedNotes] = useState(trainee?.coachNotes || "");
+  const [activeTab, setActiveTab] = useState<"workouts" | "plan" | "body" | "notes">("workouts");
+  const [draftNotesState, setDraftNotesState] = useState<{ traineeId: string; text: string } | null>(null);
+  const editedNotes =
+    trainee && draftNotesState?.traineeId === trainee.id
+      ? draftNotesState.text
+      : trainee?.coachNotes || "";
   const [notesSaved, setNotesSaved] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
-    const tg = (window as any).Telegram?.WebApp;
-    if (!tg?.BackButton) return;
+    const backButton = window.Telegram?.WebApp?.BackButton;
+    if (!backButton) return;
 
     if (open) {
-      tg.BackButton.show();
+      backButton.show();
       const handleBack = () => onOpenChange(false);
-      tg.BackButton.onClick(handleBack);
+      backButton.onClick(handleBack);
       return () => {
-        tg.BackButton.offClick(handleBack);
-        tg.BackButton.hide();
+        backButton.offClick(handleBack);
+        backButton.hide();
       };
-    } else {
-      tg.BackButton.hide();
     }
+    backButton.hide();
   }, [open, onOpenChange]);
-
-  React.useEffect(() => {
-    if (trainee) {
-      setEditedNotes(trainee.coachNotes || "");
-      setNotesSaved(false);
-    }
-  }, [trainee]);
 
   if (!trainee) return null;
 
@@ -166,7 +160,6 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
   };
 
   const isBlocked = trainee.status === "blocked";
-  const isLead = trainee.status === "new_lead";
 
   const displayName = trainee.alias || trainee.name;
   const initials = displayName
@@ -366,7 +359,7 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
           {/* Bento 4: Быстрая связь в Telegram */}
           <div className="p-3 rounded-2xl bg-gradient-to-br from-slate-900/90 to-slate-950 border border-white/10 flex flex-col justify-between space-y-2">
             <div className="flex items-center justify-between text-slate-400">
-              <span className="text-[10px] font-bold uppercase tracking-wider">Зв'язок</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider">Зв&apos;язок</span>
               <MessageCircle className="h-3.5 w-3.5 text-cyan-400" />
             </div>
             <div>
@@ -392,46 +385,64 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
         {/* ======================================================== */}
         {/* СЕГМЕНТОВАНИЙ BENTO-ПЕРЕМИКАЧ ВКЛАДОК                     */}
         {/* ======================================================== */}
-        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-900/80 border border-white/10">
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-white/10">
           <button
             type="button"
             onClick={() => setActiveTab("workouts")}
-            className={`h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+            className={`h-9 rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${
               activeTab === "workouts"
                 ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                 : "text-slate-400 hover:text-white hover:bg-white/5"
             }`}
           >
-            <Dumbbell className="h-3.5 w-3.5" />
-            <span>Тренування ({trainee.workoutHistory.length})</span>
+            <Dumbbell className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Трен. ({trainee.workoutHistory.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("plan")}
+            className={`h-9 rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${
+              activeTab === "plan"
+                ? "bg-gradient-to-r from-amber-400 to-emerald-400 text-slate-950 shadow-md shadow-amber-500/20"
+                : "text-amber-300 hover:text-white hover:bg-white/5"
+            }`}
+          >
+            <Target className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">План ({(trainee.recommendations || []).length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("body")}
-            className={`h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+            className={`h-9 rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${
               activeTab === "body"
                 ? "bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20"
                 : "text-slate-400 hover:text-white hover:bg-white/5"
             }`}
           >
-            <Ruler className="h-3.5 w-3.5" />
-            <span>Заміри ({trainee.measurementHistory.length})</span>
+            <Ruler className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Заміри ({trainee.measurementHistory.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("notes")}
-            className={`h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+            className={`h-9 rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${
               activeTab === "notes"
                 ? "bg-amber-400 text-slate-950 shadow-md shadow-amber-400/20"
                 : "text-slate-400 hover:text-white hover:bg-white/5"
             }`}
           >
-            <FileEdit className="h-3.5 w-3.5" />
-            <span>Замітки тренера</span>
+            <FileEdit className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Замітки</span>
           </button>
         </div>
+
+        {/* ======================================================== */}
+        {/* TAB 0: ПЛАН / РЕКОМЕНДАЦІЇ ТРЕНЕРА                       */}
+        {/* ======================================================== */}
+        {activeTab === "plan" && <CoachPlanBuilder key={trainee.id} trainee={trainee} />}
 
         {/* ======================================================== */}
         {/* TAB 1: ІСТОРІЯ ТРЕНУВАНЬ (BENTO WORKOUT CARDS)           */}
@@ -443,7 +454,7 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
                 <Dumbbell className="h-6 w-6 text-slate-500 mx-auto mb-2" />
                 <p className="font-semibold text-slate-300">Немає збережених тренувань</p>
                 <p className="text-slate-500 text-[11px]">
-                  Звіти з'являться тут автоматично після завершення першого тренування.
+                  Звіти з&apos;являться тут автоматично після завершення першого тренування.
                 </p>
               </div>
             ) : (
@@ -720,7 +731,7 @@ export function TraineeDetailModal({ trainee: initialTrainee, open, onOpenChange
             <div className="space-y-2">
               <textarea
                 value={editedNotes}
-                onChange={(e) => setEditedNotes(e.target.value)}
+                onChange={(e) => setDraftNotesState({ traineeId: trainee.id, text: e.target.value })}
                 rows={5}
                 placeholder="Введіть замітки по атлету (наприклад: підвищити жим на +2.5 кг, додати кардіо)..."
                 className="w-full rounded-2xl border border-white/10 bg-slate-950 p-3.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500 leading-relaxed"

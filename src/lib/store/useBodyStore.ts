@@ -40,7 +40,7 @@ export const initialDemoMeasurements: BodyMeasurement[] = [
 
 interface BodyState {
   measurements: BodyMeasurement[];
-  addMeasurement: (measurement: Omit<BodyMeasurement, "id">) => void;
+  addMeasurement: (measurement: Omit<BodyMeasurement, "id"> & { id?: string }) => BodyMeasurement;
   updateMeasurement: (id: string, measurement: Partial<BodyMeasurement>) => void;
   deleteMeasurement: (id: string) => void;
   setMeasurements: (measurements: BodyMeasurement[]) => void;
@@ -52,16 +52,18 @@ export const useBodyStore = create<BodyState>()(
   persist(
     (set) => ({
       measurements: [],
-      addMeasurement: (measurement) =>
+      addMeasurement: (measurement) => {
+        const created: BodyMeasurement = {
+          ...measurement,
+          id: measurement.id || `m-${Date.now()}`,
+        };
         set((state) => ({
-          measurements: [
-            {
-              ...measurement,
-              id: `m-${Date.now()}`,
-            },
-            ...state.measurements,
-          ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
-        })),
+          measurements: [created, ...state.measurements].sort(
+            (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+          ),
+        }));
+        return created;
+      },
       updateMeasurement: (id, updated) =>
         set((state) => ({
           measurements: state.measurements.map((m) =>

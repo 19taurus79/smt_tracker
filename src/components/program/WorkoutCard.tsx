@@ -85,7 +85,12 @@ export function WorkoutCard({ workout, onStart, onOpenReport }: WorkoutCardProps
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            {workout.coachRecommendationId && !isCompleted && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/15 text-amber-300">
+                🎯 План тренера
+              </span>
+            )}
             {isCompleted && scoreResult && tierColor && (
               <span
                 className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${tierColor.border} ${tierColor.bg} ${tierColor.text} shadow-sm`}

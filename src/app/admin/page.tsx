@@ -10,27 +10,24 @@ import {
   Flame,
   Activity,
   Search,
-  Filter,
   ArrowUpDown,
   RefreshCw,
-  Eye,
   Trash2,
   CheckCircle,
-  Clock,
   ExternalLink,
-  ChevronRight,
   Download,
-  Key,
-  Unlock,
   AlertCircle,
+  AlertTriangle,
   FileJson,
   X,
   TrendingUp,
-  Layers,
-  Sparkles,
+  Target,
+  Bug,
 } from "lucide-react";
-import { isCoachAccount, MASTER_COACH_CHAT_ID } from "@/lib/auth/roles";
+import { isCoachAccount, BOT_USERNAME } from "@/lib/auth/roles";
+import { ensureTelegramSdkReady, getTelegramUser, ServerlessTransportError } from "@/lib/tma/telegram";
 import { callTelegramServerless } from "@/lib/tma/sync";
+import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import {
   ResponsiveContainer,
   BarChart,
@@ -52,7 +49,61 @@ interface AdminStats {
   totalTonnageKg: number;
   avgPower: number;
   avgScore: number;
+  totalMeasurements?: number;
+  activeRecommendations?: number;
+  errorsLast24h?: number;
+  totalErrorLogs?: number;
   lastUpdated: string;
+}
+
+interface AdminErrorLog {
+  id: number;
+  source: string;
+  severity: string;
+  code: string | null;
+  message: string;
+  stack: string | null;
+  route: string | null;
+  endpoint: string | null;
+  userTelegramId: number | null;
+  username: string | null;
+  notifiedTg: number | null;
+  createdAt: number;
+}
+
+interface AdminPlanSet {
+  setNumber: number;
+  targetWeight?: number;
+  targetReps?: number;
+}
+
+interface AdminPlanExercise {
+  exerciseId?: string;
+  name?: string;
+  targetWeight?: number;
+  targetReps?: number;
+  setsCount?: number;
+  sets?: AdminPlanSet[];
+}
+
+interface AdminRecommendation {
+  id: number;
+  traineeTelegramId: number;
+  microcycle: number;
+  workoutNumber: number;
+  workoutInMicrocycle: number;
+  coachNote: string | null;
+  restSeconds: number | null;
+  status: string;
+  plan: AdminPlanExercise[];
+  updatedAt: number;
+}
+
+function normalizeMs(raw?: number | string | null): number {
+  if (!raw) return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 10_000_000_000 ? n * 1000 : n;
 }
 
 interface TraineeRecord {
@@ -71,6 +122,29 @@ interface TraineeRecord {
   createdAt: number | null;
 }
 
+interface AdminWorkoutSet {
+  setNumber?: number;
+  weight?: number;
+  targetWeight?: number;
+  actualWeight?: number;
+  reps?: number;
+  targetReps?: number;
+  actualReps?: number;
+  completed?: boolean;
+}
+
+interface AdminWorkoutExercise {
+  exerciseId?: string;
+  name?: string;
+  exerciseName?: string;
+  weight?: number;
+  reps?: number;
+  setsCount?: number;
+  supersetLabel?: string;
+  block?: string;
+  sets?: AdminWorkoutSet[];
+}
+
 interface WorkoutLogRecord {
   id: number;
   traineeTelegramId: number;
@@ -81,23 +155,29 @@ interface WorkoutLogRecord {
   powerKgPerMin: number;
   athleticScore: number;
   exercisesJson: string | null;
-  exercises: any[];
+  exercises: AdminWorkoutExercise[];
   notes: string | null;
   createdAt: number | null;
 }
 
 export default function AdminPage() {
+  const { linkedTelegramUser } = useSettingsStore();
   const [isAdminAuth, setIsAdminAuth] = useState<boolean>(false);
-  const [adminPinInput, setAdminPinInput] = useState<string>("");
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>("");
+  const [fetchError, setFetchError] = useState<string>("");
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [trainees, setTrainees] = useState<TraineeRecord[]>([]);
   const [workoutLogs, setWorkoutLogs] = useState<WorkoutLogRecord[]>([]);
+  const [errorLogs, setErrorLogs] = useState<AdminErrorLog[]>([]);
+  const [recommendations, setRecommendations] = useState<AdminRecommendation[]>([]);
 
   // Navigation & tabs
-  const [activeTab, setActiveTab] = useState<"trainees" | "workouts" | "analytics" | "raw">("trainees");
+  const [activeTab, setActiveTab] = useState<
+    "trainees" | "workouts" | "plans" | "errors" | "analytics" | "raw"
+  >("trainees");
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -112,98 +192,142 @@ export default function AdminPage() {
   // Status Action Modal
   const [actionMessage, setActionMessage] = useState<string>("");
 
-  // Check auth
+  // Check Telegram Mini App coach authentication after SDK readiness
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let cancelled = false;
 
-    // 1. Check TMA auth
-    const tg = (window as any).Telegram?.WebApp;
-    const user = tg?.initDataUnsafe?.user;
-    if (user && isCoachAccount(user.username, user.id)) {
-      setIsAdminAuth(true);
-      return;
+    const verifyAuth = async () => {
+      await ensureTelegramSdkReady();
+      if (cancelled) return;
+
+      const tgUser = getTelegramUser();
+      const effectiveUser = tgUser || (linkedTelegramUser ? { id: linkedTelegramUser.id, username: linkedTelegramUser.username } : null);
+      if (effectiveUser && isCoachAccount(effectiveUser.username, effectiveUser.id)) {
+        setIsAdminAuth(true);
+        setAuthError("");
+      } else {
+        setIsAdminAuth(false);
+        setAuthError(
+          effectiveUser
+            ? "Доступ дозволено лише Головному Тренеру / Адміну."
+            : "Відкрийте БД Панель усередині Telegram-бота під акаунтом тренера."
+        );
+      }
+      setAuthChecked(true);
+    };
+
+    void verifyAuth();
+    return () => {
+      cancelled = true;
+    };
+  }, [linkedTelegramUser]);
+
+  const fetchDatabase = useCallback(async (showSpinner = true) => {
+    if (showSpinner) {
+      setIsLoading(true);
     }
-
-    // 2. Check session storage pin
-    const savedPin = sessionStorage.getItem("smt_admin_pin");
-    if (savedPin === "5480" || savedPin === "smt-admin-master-2026") {
-      setIsAdminAuth(true);
-    }
-  }, []);
-
-  const fetchDatabase = useCallback(async () => {
-    setIsLoading(true);
     setActionMessage("");
+    setFetchError("");
     try {
-      const pin = typeof window !== "undefined" ? sessionStorage.getItem("smt_admin_pin") || "5480" : "5480";
-      const res = await callTelegramServerless("getAdminDatabase", {
-        adminPin: pin,
-        adminKey: "smt-admin-master-2026",
-      });
-
+      const res = await callTelegramServerless("getAdminDatabase", {});
       if (res && res.ok) {
         setStats(res.stats || null);
         setTrainees(res.trainees || []);
         setWorkoutLogs(res.workoutLogs || []);
-      } else if (res?.error === "UNAUTHORIZED") {
-        setAuthError("Неверный ключ доступа к базе данных.");
+        setErrorLogs(res.errorLogs || []);
+        setRecommendations(res.recommendations || []);
+      } else {
+        setFetchError(res?.message || "Не вдалося завантажити дані БД.");
       }
-    } catch (err) {
-      console.error("[Admin] Error fetching database:", err);
+    } catch (err: unknown) {
+      if (err instanceof ServerlessTransportError && (err.code === "AUTH_REQUIRED" || err.parameters?.code === "FORBIDDEN")) {
+        setFetchError(
+          "Немає авторизованої Telegram-сесії тренера (401/403). Відкрийте /admin з бота @athletic_smt_bot."
+        );
+      } else {
+        setFetchError(err instanceof Error ? err.message : "Помилка запиту до Telegram Serverless SQLite.");
+      }
     } finally {
       setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (isAdminAuth) {
-      fetchDatabase();
-    }
-  }, [isAdminAuth, fetchDatabase]);
-
-  const handlePinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (adminPinInput.trim() === "5480" || adminPinInput.trim() === "smt-admin-master-2026") {
-      sessionStorage.setItem("smt_admin_pin", adminPinInput.trim());
-      setIsAdminAuth(true);
-      setAuthError("");
-    } else {
-      setAuthError("Неверный PIN-код. Введите 5480 или обратитесь к главному тренеру.");
-    }
-  };
+    if (!isAdminAuth) return;
+    let active = true;
+    callTelegramServerless("getAdminDatabase", {})
+      .then((res) => {
+        if (!active) return;
+        if (res && res.ok) {
+          setStats(res.stats || null);
+          setTrainees(res.trainees || []);
+          setWorkoutLogs(res.workoutLogs || []);
+          setErrorLogs(res.errorLogs || []);
+          setRecommendations(res.recommendations || []);
+          setFetchError("");
+        } else {
+          setFetchError(res?.message || "Не вдалося завантажити дані БД.");
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        if (err instanceof ServerlessTransportError && (err.code === "AUTH_REQUIRED" || err.parameters?.code === "FORBIDDEN")) {
+          setFetchError(
+            "Немає авторизованої Telegram-сесії тренера (401/403). Відкрийте /admin з бота @athletic_smt_bot."
+          );
+        } else {
+          setFetchError(err instanceof Error ? err.message : "Помилка запиту до Telegram Serverless SQLite.");
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdminAuth]);
 
   const handleUpdateStatus = async (telegramId: number, newStatus: string) => {
     try {
-      const pin = typeof window !== "undefined" ? sessionStorage.getItem("smt_admin_pin") || "5480" : "5480";
       await callTelegramServerless("adminUpdateTrainee", {
-        adminPin: pin,
-        adminKey: "smt-admin-master-2026",
         action: "update_status",
         telegramId,
         newStatus,
       });
-      setActionMessage(`Статус атлета обновлен на: ${newStatus}`);
-      fetchDatabase();
-    } catch (err) {
-      console.error("Error updating status:", err);
+      setActionMessage(`Статус атлета оновлено на: ${newStatus}`);
+      void fetchDatabase(false);
+    } catch (err: unknown) {
+      setFetchError(err instanceof Error ? err.message : "Помилка оновлення статусу");
     }
   };
 
   const handleDeleteWorkout = async (workoutId: number) => {
-    if (!confirm(`Вы уверены, что хотите удалить запись тренировки #${workoutId}?`)) return;
+    if (!confirm(`Ви впевнені, що хочете видалити запис тренування #${workoutId}?`)) return;
     try {
-      const pin = typeof window !== "undefined" ? sessionStorage.getItem("smt_admin_pin") || "5480" : "5480";
       await callTelegramServerless("adminUpdateTrainee", {
-        adminPin: pin,
-        adminKey: "smt-admin-master-2026",
         action: "delete_workout",
         workoutId,
       });
       setSelectedWorkout(null);
-      setActionMessage(`Тренировка #${workoutId} успешно удалена.`);
-      fetchDatabase();
-    } catch (err) {
-      console.error("Error deleting workout:", err);
+      setActionMessage(`Тренування #${workoutId} видалено.`);
+      void fetchDatabase(false);
+    } catch (err: unknown) {
+      setFetchError(err instanceof Error ? err.message : "Помилка видалення тренування");
+    }
+  };
+
+  const handleClearErrorLogs = async () => {
+    if (!confirm("Очистити історію логів помилок з SQLite?")) return;
+    try {
+      await callTelegramServerless("adminUpdateTrainee", {
+        action: "clear_error_logs",
+      });
+      setErrorLogs([]);
+      setActionMessage("Логи помилок очищено.");
+      void fetchDatabase(false);
+    } catch (err: unknown) {
+      setFetchError(err instanceof Error ? err.message : "Помилка очищення логів");
     }
   };
 
@@ -213,6 +337,8 @@ export default function AdminPage() {
       stats,
       trainees,
       workoutLogs,
+      recommendations,
+      errorLogs,
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -239,12 +365,16 @@ export default function AdminPage() {
       result = result.filter((t) => t.status === statusFilter);
     }
     result.sort((a, b) => {
-      let valA: any = a[sortField as keyof TraineeRecord] ?? 0;
-      let valB: any = b[sortField as keyof TraineeRecord] ?? 0;
-      if (typeof valA === "string") valA = valA.toLowerCase();
-      if (typeof valB === "string") valB = valB.toLowerCase();
-      if (valA < valB) return sortDirection === "asc" ? -1 : 1;
-      if (valA > valB) return sortDirection === "asc" ? 1 : -1;
+      const rawA = a[sortField as keyof TraineeRecord] ?? 0;
+      const rawB = b[sortField as keyof TraineeRecord] ?? 0;
+      if (typeof rawA === "string" && typeof rawB === "string") {
+        const cmp = rawA.toLowerCase().localeCompare(rawB.toLowerCase());
+        return sortDirection === "asc" ? cmp : -cmp;
+      }
+      const numA = Number(rawA);
+      const numB = Number(rawB);
+      if (numA < numB) return sortDirection === "asc" ? -1 : 1;
+      if (numA > numB) return sortDirection === "asc" ? 1 : -1;
       return 0;
     });
     return result;
@@ -276,8 +406,9 @@ export default function AdminPage() {
     }
 
     (workoutLogs || []).forEach((w) => {
-      if (!w.createdAt) return;
-      const d = new Date(w.createdAt * 1000);
+      const ms = normalizeMs(w.createdAt);
+      if (!ms) return;
+      const d = new Date(ms);
       const key = `${d.getDate().toString().padStart(2, "0")}.${(d.getMonth() + 1).toString().padStart(2, "0")}`;
       if (map.has(key)) {
         map.set(key, (map.get(key) || 0) + 1);
@@ -323,58 +454,50 @@ export default function AdminPage() {
     });
   };
 
-  // If not authenticated, render login PIN screen
+  // Render loading / Telegram-only Admin Guard screen when not verified in TMA
+  if (!authChecked) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
+      </div>
+    );
+  }
+
   if (!isAdminAuth) {
     return (
       <div className="min-h-[75vh] flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-6 sm:p-8 backdrop-blur-xl shadow-2xl">
-          <div className="flex items-center justify-center w-14 h-14 mx-auto rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 mb-4">
+        <div className="w-full max-w-md bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-6 sm:p-8 backdrop-blur-xl shadow-2xl space-y-4">
+          <div className="flex items-center justify-center w-14 h-14 mx-auto rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
             <Shield className="w-8 h-8" />
           </div>
-          <h1 className="text-xl sm:text-2xl font-black text-center text-white mb-2 tracking-tight">
-            Панель Администратора БД
+          <h1 className="text-xl sm:text-2xl font-black text-center text-white tracking-tight">
+            Панель Адміністратора БД
           </h1>
-          <p className="text-xs sm:text-sm text-slate-400 text-center mb-6">
-            Прямой доступ к таблицам SQLite Telegram Serverless (<code className="text-emerald-300">trainees</code>, <code className="text-emerald-300">workout_logs</code>).
+          <p className="text-xs sm:text-sm text-slate-300 text-center leading-relaxed">
+            За правилами безпеки <code className="text-emerald-300">tgcloud</code>, SQLite база доступна лише через верифіковану сесію Telegram Mini App Головного Тренера.
           </p>
 
-          <form onSubmit={handlePinSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                PIN-код или Мастер-ключ
-              </label>
-              <div className="relative">
-                <Key className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  value={adminPinInput}
-                  onChange={(e) => setAdminPinInput(e.target.value)}
-                  placeholder="Введите PIN (например, 5480)"
-                  className="w-full bg-slate-950/80 border border-white/10 rounded-xl pl-9 pr-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-                />
-              </div>
+          {authError && (
+            <div className="flex items-start gap-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-300">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
             </div>
+          )}
 
-            {authError && (
-              <div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-400">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{authError}</span>
-              </div>
-            )}
+          <a
+            href={`https://t.me/${BOT_USERNAME}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full py-2.5 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-emerald-900/30 flex items-center justify-center gap-2"
+          >
+            <ExternalLink className="w-4 h-4" />
+            <span>Відкрити через @{BOT_USERNAME}</span>
+          </a>
 
-            <button
-              type="submit"
-              className="w-full py-2.5 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-emerald-900/30 flex items-center justify-center gap-2"
-            >
-              <Unlock className="w-4 h-4" />
-              Войти в админ-панель
-            </button>
-          </form>
-
-          <div className="mt-6 pt-4 border-t border-white/5 flex items-center justify-between text-xs text-slate-500">
+          <div className="pt-3 border-t border-white/5 flex items-center justify-between text-xs text-slate-500">
             <span>SMT-1 Cloud Core</span>
             <Link href="/" className="hover:text-slate-300 transition-colors">
-              Вернуться в приложение →
+              На головну →
             </Link>
           </div>
         </div>
@@ -446,6 +569,22 @@ export default function AdminPage() {
             </div>
             <button onClick={() => setActionMessage("")} className="text-slate-400 hover:text-white">
               <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Honest Fetch Error Banner */}
+        {fetchError && (
+          <div className="mt-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-300 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{fetchError}</span>
+            </div>
+            <button
+              onClick={() => void fetchDatabase()}
+              className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-bold shrink-0"
+            >
+              Повторить
             </button>
           </div>
         )}
@@ -536,6 +675,32 @@ export default function AdminPage() {
         >
           <Dumbbell className="w-4 h-4" />
           <span>Таблица: Тренировки ({workoutLogs.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab("plans")}
+          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 ${
+            activeTab === "plans"
+              ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+              : "text-slate-400 hover:text-white hover:bg-slate-800/60"
+          }`}
+        >
+          <Target className="w-4 h-4" />
+          <span>Планы ({recommendations.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab("errors")}
+          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 ${
+            activeTab === "errors"
+              ? "bg-rose-500 text-white shadow-lg shadow-rose-500/20"
+              : errorLogs.length > 0
+              ? "text-rose-300 hover:text-white hover:bg-rose-500/15"
+              : "text-slate-400 hover:text-white hover:bg-slate-800/60"
+          }`}
+        >
+          <Bug className="w-4 h-4" />
+          <span>Ошибки ({errorLogs.length})</span>
         </button>
 
         <button
@@ -892,6 +1057,131 @@ export default function AdminPage() {
         </div>
       )}
 
+      {/* TAB: COACH RECOMMENDATIONS */}
+      {activeTab === "plans" && (
+        <div className="space-y-3">
+          {recommendations.length === 0 ? (
+            <div className="bg-slate-900/60 border border-white/10 rounded-2xl p-8 text-center text-xs text-slate-400">
+              Персональных планов тренировок пока не назначено. Создайте план в «Тренерской» → «Досьє» → вкладка «План».
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {recommendations.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="bg-slate-900/60 border border-white/10 rounded-2xl p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-white">
+                      TG: <span className="text-emerald-400 font-mono">{rec.traineeTelegramId}</span> • МКЦ-{rec.microcycle} Трен #{rec.workoutInMicrocycle} (#{rec.workoutNumber}/36)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                      {rec.status}
+                    </span>
+                  </div>
+                  <div className="space-y-1 text-[11px] text-slate-300">
+                    {(rec.plan || []).map((ex: AdminPlanExercise, i: number) => (
+                      <div key={i} className="flex justify-between">
+                        <span className="truncate">{ex.name}</span>
+                        <span className="font-mono text-emerald-300 shrink-0 ml-2">
+                          {ex.targetWeight} кг × {ex.targetReps} ({ex.setsCount} подх)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {rec.coachNote && (
+                    <p className="text-[11px] text-slate-400 italic border-t border-white/5 pt-1.5">
+                      {rec.coachNote}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: ERROR TELEMETRY LOGS */}
+      {activeTab === "errors" && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-300">
+              Журнал ошибок приложения и сервера ({errorLogs.length})
+            </h3>
+            {errorLogs.length > 0 && (
+              <button
+                onClick={handleClearErrorLogs}
+                className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-bold text-rose-300 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Очистить логи</span>
+              </button>
+            )}
+          </div>
+
+          {errorLogs.length === 0 ? (
+            <div className="bg-slate-900/60 border border-white/10 rounded-2xl p-8 text-center text-xs text-emerald-300">
+              ✅ Зарегистрированных ошибок нет!
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {errorLogs.map((err) => (
+                <div
+                  key={err.id}
+                  className="bg-slate-900/70 border border-rose-500/20 rounded-2xl p-3.5 space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          err.severity === "fatal"
+                            ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                            : err.severity === "warn"
+                            ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                            : "bg-orange-500/20 text-orange-300 border border-orange-500/40"
+                        }`}
+                      >
+                        {err.severity}
+                      </span>
+                      <span className="font-mono font-bold text-cyan-300">{err.source}</span>
+                      {(err.endpoint || err.route) && (
+                        <span className="font-mono text-slate-400">
+                          {err.endpoint || err.route}
+                        </span>
+                      )}
+                      {err.notifiedTg ? (
+                        <span className="text-[10px] text-emerald-400 font-semibold">TG ✓</span>
+                      ) : (
+                        <span className="text-[10px] text-slate-500">дедуп./локально</span>
+                      )}
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      {formatDate(err.createdAt)}
+                    </span>
+                  </div>
+
+                  <p className="font-mono text-rose-200 bg-slate-950/70 p-2 rounded-xl border border-white/5 break-words">
+                    [{err.code || "ERR"}] {err.message}
+                  </p>
+
+                  {err.stack && (
+                    <pre className="text-[10px] font-mono text-slate-400 bg-slate-950/50 p-2 rounded-xl overflow-x-auto max-h-32">
+                      {err.stack}
+                    </pre>
+                  )}
+
+                  <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                    <span>
+                      User: {err.username ? `@${err.username}` : err.userTelegramId || "—"}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* TAB 3: DESKTOP ANALYTICS */}
       {activeTab === "analytics" && (
         <div className="space-y-6">
@@ -1001,7 +1291,7 @@ export default function AdminPage() {
                 Выполненные упражнения ({selectedWorkout.exercises?.length || 0})
               </h4>
               {Array.isArray(selectedWorkout.exercises) && selectedWorkout.exercises.length > 0 ? (
-                selectedWorkout.exercises.map((ex: any, idx: number) => {
+                selectedWorkout.exercises.map((ex: AdminWorkoutExercise, idx: number) => {
                   const setsCount = ex.setsCount || (Array.isArray(ex.sets) ? ex.sets.length : 4);
                   const weightVal = ex.weight ?? (Array.isArray(ex.sets) ? ex.sets[0]?.weight ?? ex.sets[0]?.targetWeight : 0);
                   const repsVal = ex.reps ?? (Array.isArray(ex.sets) ? ex.sets[0]?.reps ?? ex.sets[0]?.targetReps : 10);
@@ -1044,7 +1334,7 @@ export default function AdminPage() {
                       {/* Detailed Sets preview if array exists */}
                       {Array.isArray(ex.sets) && ex.sets.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 mt-2 pt-2 border-t border-white/5">
-                          {ex.sets.map((s: any, sIdx: number) => (
+                          {ex.sets.map((s: AdminWorkoutSet, sIdx: number) => (
                             <span
                               key={sIdx}
                               className="px-2 py-0.5 rounded-md bg-slate-900 border border-white/10 text-[10px] font-mono text-slate-300"

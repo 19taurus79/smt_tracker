@@ -17,12 +17,13 @@ export interface CoachReportPayload {
 export function generateWorkoutCoachMessage({
   workout,
   traineeName,
-  weightIncrement = 2.5,
+  weightIncrement: _weightIncrement = 2.5,
   latestMeasurement,
   language = "uk",
   gender,
   userAge,
 }: CoachReportPayload): string {
+  void _weightIncrement;
   const localeStr = language === "uk" ? "uk-UA" : language === "en" ? "en-US" : "ru-RU";
   const dateStr = workout.completedAt
     ? new Date(workout.completedAt).toLocaleDateString(localeStr, {
@@ -153,7 +154,6 @@ export function generateMeasurementCoachMessage(
   traineeName?: string,
   language: AppLanguage = "uk"
 ): string {
-  const localeStr = language === "uk" ? "uk-UA" : language === "en" ? "en-US" : "ru-RU";
   const dateStr = formatDate(measurement.date);
   const kgUnit = language === "en" ? "kg" : "кг";
   const cmUnit = language === "en" ? "cm" : "см";
@@ -235,7 +235,9 @@ export function shareToTelegramCoach(text: string, coachTelegramUsername?: strin
     : `https://t.me/share/url?url=&text=${encodedText}`;
 
   // 1. Inside Telegram Mini App: use native openTelegramLink
-  const tgWebApp = window.Telegram?.WebApp as any;
+  const tgWebApp = window.Telegram?.WebApp as
+    | (NonNullable<Window["Telegram"]>["WebApp"] & { openTelegramLink?: (url: string) => void })
+    | undefined;
   if (tgWebApp?.openTelegramLink) {
     tgWebApp.openTelegramLink(targetUrl);
     return;
@@ -259,6 +261,8 @@ export function shareToTelegramCoach(text: string, coachTelegramUsername?: strin
   window.open(targetUrl, "_blank");
 }
 
+import type { SyncWorkoutExerciseItem, SyncWorkoutResult } from "@/lib/tma/sync";
+
 export async function sendDirectCoachReport(payload: {
   traineeName?: string;
   traineeUsername?: string;
@@ -273,17 +277,20 @@ export async function sendDirectCoachReport(payload: {
     tierKey?: string;
     tierLabel?: string;
   };
-  latestMeasurement?: any;
-  exercises?: any[];
+  latestMeasurement?: Pick<BodyMeasurement, "weightKg" | "waistCm" | "bicepsCm">;
+  exercises?: SyncWorkoutExerciseItem[];
   notes?: string;
+  completedAt?: string;
+  completedSets?: number;
   silent?: boolean;
   forceNotify?: boolean;
-}): Promise<boolean> {
+}): Promise<SyncWorkoutResult> {
   const { syncWorkout } = await import("@/lib/tma/sync");
   return syncWorkout({
     ...payload,
     name: payload.traineeName,
     username: payload.traineeUsername,
     telegramId: payload.telegramUserId ? Number(payload.telegramUserId) : undefined,
+    source: payload.forceNotify ? "finish_report" : "finish",
   });
 }

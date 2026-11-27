@@ -1,8 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import {
-  Trophy,
   Clock,
   Dumbbell,
   Zap,
@@ -56,13 +55,9 @@ export function WorkoutReportModal({
   const [isPublishingChallenge, setIsPublishingChallenge] = useState(false);
   const [publishedChallenge, setPublishedChallenge] = useState(false);
   const [isSendingToCoach, setIsSendingToCoach] = useState(false);
-  const [sentToCoach, setSentToCoach] = useState(Boolean(initialSentToCoach));
-
-  useEffect(() => {
-    if (initialSentToCoach) {
-      setSentToCoach(true);
-    }
-  }, [initialSentToCoach]);
+  const [sentToCoachOverride, setSentToCoachOverride] = useState<boolean | null>(null);
+  const sentToCoach = sentToCoachOverride ?? Boolean(initialSentToCoach);
+  const [sendFeedback, setSendFeedback] = useState<string | null>(null);
 
   const { coachTelegramUsername, traineeName, gender, userAge, userRole, linkedTelegramUser } = useSettingsStore();
   const { measurements } = useBodyStore();
@@ -124,46 +119,86 @@ export function WorkoutReportModal({
   const handleSendToCoach = async () => {
     if (!workout || isSendingToCoach) return;
     setIsSendingToCoach(true);
+    setSendFeedback(null);
     try {
       const exercisesSummary = workout.supersets.flatMap((ss) =>
-        ss.exercises.map((ex) => ({
-          name: getLocalizedExerciseName(ex.exerciseId || ex.name, language, false),
-          weight: ex.sets[0]?.actualWeight ?? ex.sets[0]?.targetWeight ?? 0,
-          reps: ex.sets[0]?.actualReps ?? ex.sets[0]?.targetReps ?? 10,
-          setsCount: ex.sets.filter((s) => s.completed).length || ex.sets.length,
-          supersetLabel: ss.label,
-        }))
+        ss.exercises.map((ex) => {
+          const doneSets = ex.sets.filter((s) => s.completed);
+          const refSet = doneSets[0] || ex.sets[0];
+          return {
+            exerciseId: ex.exerciseId,
+            name: getLocalizedExerciseName(ex.exerciseId || ex.name, language, false),
+            weight: refSet?.actualWeight ?? refSet?.targetWeight ?? 0,
+            reps: refSet?.actualReps ?? refSet?.targetReps ?? 10,
+            setsCount: doneSets.length || ex.sets.length,
+            supersetLabel: ss.label,
+            sets: ex.sets.map((s) => ({
+              setNumber: s.setNumber,
+              targetWeight: s.targetWeight,
+              targetReps: s.targetReps,
+              actualWeight: s.actualWeight ?? s.targetWeight,
+              actualReps: s.actualReps ?? s.targetReps,
+              completed: Boolean(s.completed),
+            })),
+          };
+        })
       );
 
-      const success = await sendDirectCoachReport({
-        traineeName: traineeName || linkedTelegramUser?.firstName || (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name) || "Атлет",
-        traineeUsername: linkedTelegramUser?.username || (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.username) || "",
-        telegramUserId: linkedTelegramUser?.id || (typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user?.id : undefined),
+      const res = await sendDirectCoachReport({
+        traineeName:
+          traineeName ||
+          linkedTelegramUser?.firstName ||
+          (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.first_name) ||
+          "Атлет",
+        traineeUsername:
+          linkedTelegramUser?.username ||
+          (typeof window !== "undefined" && window.Telegram?.WebApp?.initDataUnsafe?.user?.username) ||
+          "",
+        telegramUserId:
+          linkedTelegramUser?.id ||
+          (typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user?.id : undefined),
         workoutNumber: workout.workoutNumber || 1,
         microcycle: workout.microcycle || 1,
         durationSeconds: effectiveDuration,
         tonnageKg: workout.tonnageKg || 0,
         powerKgPerMin: workout.powerKgPerMin || 0,
+        completedAt: workout.completedAt || workout.startedAt || new Date().toISOString(),
         athleticScore: {
           score: athleticScore.score,
           tierKey: athleticScore.tierKey,
           tierLabel,
         },
-        latestMeasurement: measurements[0] ? {
-          weightKg: measurements[0].weightKg,
-          waistCm: measurements[0].waistCm,
-          bicepsCm: measurements[0].bicepsCm,
-        } : undefined,
+        latestMeasurement: measurements[0]
+          ? {
+              weightKg: measurements[0].weightKg,
+              waistCm: measurements[0].waistCm,
+              bicepsCm: measurements[0].bicepsCm,
+            }
+          : undefined,
         exercises: exercisesSummary,
         notes: workout.notes,
         forceNotify: true,
       });
 
-      if (success) {
-        setSentToCoach(true);
+      if (res.saved && res.coachNotified) {
+        setSentToCoachOverride(true);
+        setSendFeedback(null);
+      } else if (res.saved && !res.coachNotified) {
+        setSentToCoachOverride(false);
+        setSendFeedback(
+          res.notifyError
+            ? `Збережено в БД, але бот не зміг надіслати сповіщення: ${res.notifyError}`
+            : "Тренування збережено в БД, але Telegram-сповіщення не було надіслано."
+        );
+      } else {
+        setSentToCoachOverride(false);
+        setSendFeedback(
+          res.error || "Звіт поставлено у чергу (відсутній зв'язок з Telegram Serverless)."
+        );
       }
-    } catch (e) {
+    } catch (e: unknown) {
       console.error("Direct coach send failed:", e);
+      setSendFeedback(e instanceof Error ? e.message : "Помилка надсилання звіту.");
     } finally {
       setIsSendingToCoach(false);
     }
@@ -298,7 +333,7 @@ export function WorkoutReportModal({
             {exercisesTitle}
           </h4>
 
-          {workout.supersets.map((ss, idx) => (
+          {workout.supersets.map((ss) => (
             <div
               key={ss.id}
               className="rounded-2xl border border-white/10 bg-slate-950/60 p-3 space-y-2"
@@ -363,6 +398,12 @@ export function WorkoutReportModal({
             <p className="italic">{workout.notes}</p>
           </div>
         )}
+
+        {sendFeedback && (
+          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+            {sendFeedback}
+          </div>
+        )}
       </div>
 
       {/* Modal Actions */}
@@ -389,30 +430,32 @@ export function WorkoutReportModal({
           </span>
         </Button>
 
-        {!isCoach && (
-          <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isSendingToCoach}
-              className={`text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                sentToCoach
-                  ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
-                  : "border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/10"
-              }`}
-              onClick={handleSendToCoach}
-              title={sentToCoach ? "Звіт надіслано ботом. Натисніть для повторної відправки." : "Надіслати звіт тренеру ботом"}
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>
-                {isSendingToCoach
-                  ? (language === "uk" ? "Надсилання..." : language === "en" ? "Sending..." : "Отправка...")
-                  : sentToCoach
-                  ? (language === "uk" ? "✓ Звіт у боті (повторити)" : language === "en" ? "✓ Sent to bot (resend)" : "✓ Отчет в боте (повторить)")
-                  : t.workout.sendCoachButton}
-              </span>
-            </Button>
+        <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={isSendingToCoach}
+            className={`text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+              sentToCoach
+                ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
+                : "border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/10"
+            }`}
+            onClick={handleSendToCoach}
+            title={sentToCoach ? "Звіт надіслано ботом. Натисніть для повторної відправки." : "Надіслати звіт тренеру ботом"}
+          >
+            <Send className="h-3.5 w-3.5" />
+            <span>
+              {isSendingToCoach
+                ? (language === "uk" ? "Надсилання..." : language === "en" ? "Sending..." : "Отправка...")
+                : sentToCoach
+                ? (language === "uk" ? "✓ Звіт у боті (повторити)" : language === "en" ? "✓ Sent to bot (resend)" : "✓ Отчет в боте (повторить)")
+                : isCoach
+                ? (language === "uk" ? "Тест-звіт у бот" : language === "en" ? "Test bot report" : "Тест-отчет в бот")
+                : t.workout.sendCoachButton}
+            </span>
+          </Button>
 
+          {!isCoach && (
             <Button
               variant="outline"
               size="sm"
@@ -425,8 +468,8 @@ export function WorkoutReportModal({
                 {language === "uk" ? "В чат тренера" : language === "en" ? "To Coach Chat" : "В чат тренера"}
               </span>
             </Button>
-          </div>
-        )}
+          )}
+        </div>
 
         <Button
           variant="outline"

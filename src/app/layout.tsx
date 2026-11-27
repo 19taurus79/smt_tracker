@@ -5,6 +5,7 @@ import { BottomNav } from "@/components/navigation/BottomNav";
 import { TelegramBackButton } from "@/components/navigation/TelegramBackButton";
 import { RestTimerOverlay } from "@/components/workout/RestTimerOverlay";
 import { TelegramProvider } from "@/components/tma/TelegramProvider";
+import { GlobalErrorBoundary } from "@/components/error/GlobalErrorBoundary";
 import Script from "next/script";
 
 export const metadata: Metadata = {
@@ -57,7 +58,7 @@ export default function RootLayout({
           <TelegramBackButton />
           <TopHeader />
           <main className="flex-1 pb-20 sm:pb-24 max-w-5xl w-full mx-auto px-2 sm:px-6 pt-2 sm:pt-4">
-            {children}
+            <GlobalErrorBoundary>{children}</GlobalErrorBoundary>
           </main>
           <RestTimerOverlay />
           <BottomNav />

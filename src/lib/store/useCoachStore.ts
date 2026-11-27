@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { callTelegramServerless } from "@/lib/tma/sync";
+import { ensureTelegramSdkReady, ServerlessTransportError } from "@/lib/tma/telegram";
+import { WorkoutRecommendation } from "@/types/smt";
 
 export interface TraineeWorkoutRecord {
   id: string;
@@ -55,6 +57,7 @@ export interface TraineeProfile {
   coachNotes: string;
   workoutHistory: TraineeWorkoutRecord[];
   measurementHistory: TraineeMeasurementRecord[];
+  recommendations?: WorkoutRecommendation[];
 }
 
 export type TraineeStatusFilter = "all" | "active" | "needs_attention" | "new_lead" | "blocked";
@@ -64,15 +67,18 @@ interface CoachStoreState {
   selectedTraineeId: string | null;
   searchQuery: string;
   statusFilter: TraineeStatusFilter;
+  isDemoMode: boolean;
+  serverError: string | null;
+  lastSyncedAt: number | null;
   setSelectedTraineeId: (id: string | null) => void;
   setSearchQuery: (query: string) => void;
   setStatusFilter: (filter: TraineeStatusFilter) => void;
-  addTrainee: (trainee: Omit<TraineeProfile, "id">) => void;
-  updateTrainee: (id: string, updates: Partial<TraineeProfile>) => void;
-  updateCoachNotes: (id: string, notes: string) => void;
-  blockTrainee: (id: string) => void;
-  unblockTrainee: (id: string) => void;
-  deleteTrainee: (id: string) => void;
+  addTrainee: (trainee: Omit<TraineeProfile, "id">) => Promise<void>;
+  updateTrainee: (id: string, updates: Partial<TraineeProfile>) => Promise<void>;
+  updateCoachNotes: (id: string, notes: string) => Promise<void>;
+  blockTrainee: (id: string) => Promise<void>;
+  unblockTrainee: (id: string) => Promise<void>;
+  deleteTrainee: (id: string) => Promise<void>;
   clearAllTrainees: () => void;
   registerLead: (lead: { name: string; username?: string; telegramChatId?: string }) => void;
   recordWorkoutForTrainee: (
@@ -602,13 +608,14 @@ function deduplicateLocalTrainees(trainees: TraineeProfile[]): TraineeProfile[] 
       const sameUsername = Boolean(current.username && candidate.username && current.username.toLowerCase() === candidate.username.toLowerCase());
       const curName = current.name.toLowerCase().trim();
       const candName = candidate.name.toLowerCase().trim();
-      const sameName = Boolean(curName && candName && (curName === candName || curName.includes(candName) || candName.includes(curName)));
-      const oneIsOrphan = (!current.username && !current.telegramChatId) || (!candidate.username && !candidate.telegramChatId);
-      const DEMO_IDS = ["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"];
-      const nonDemoCount = trainees.filter(t => !DEMO_IDS.includes(t.id)).length;
-      const isOnlyPair = nonDemoCount <= 2 && oneIsOrphan;
+      const sameName = Boolean(curName && candName && curName === candName);
+      const oneIsSynthetic =
+        Number(current.telegramChatId) < 0 ||
+        Number(candidate.telegramChatId) < 0 ||
+        (!current.username && !current.telegramChatId) ||
+        (!candidate.username && !candidate.telegramChatId);
 
-      return sameTgId || sameUsername || (sameName && oneIsOrphan) || isOnlyPair;
+      return sameTgId || sameUsername || (sameName && oneIsSynthetic);
     });
 
     if (duplicate) {
@@ -675,137 +682,61 @@ function deduplicateLocalTrainees(trainees: TraineeProfile[]): TraineeProfile[] 
 export const useCoachStore = create<CoachStoreState>()(
   persist(
     (set, get) => ({
-      trainees: initialTrainees,
+      trainees: [],
       selectedTraineeId: null,
       searchQuery: "",
       statusFilter: "all",
+      isDemoMode: false,
+      serverError: null,
+      lastSyncedAt: null,
       isLoadingServer: false,
 
       fetchServerTrainees: async () => {
         try {
-          set({ isLoadingServer: true });
+          set({ isLoadingServer: true, serverError: null });
+          await ensureTelegramSdkReady();
 
-          // 1. Try Telegram Serverless first if running inside Telegram Mini App
-          const tg = typeof window !== "undefined" ? (window.Telegram?.WebApp as any) : null;
-          if (tg?.Serverless && typeof tg.Serverless.call === "function") {
-            try {
-              const res: any = await new Promise((resolve, reject) => {
-                tg.Serverless.call("getCoachTrainees", {}, (err: unknown, data: unknown) => {
-                  if (err) reject(err);
-                  else resolve(data);
-                });
-              });
-              const rawTrainees =
-                res?.trainees ||
-                res?.result?.trainees ||
-                (Array.isArray(res?.result) ? res.result : null) ||
-                (Array.isArray(res) ? res : null);
+          const res = await callTelegramServerless<{
+            trainees?: TraineeProfile[];
+            result?: TraineeProfile[] | { trainees?: TraineeProfile[] };
+          }>("getCoachTrainees", {});
+          const rawTrainees =
+            res?.trainees ||
+            (res?.result && !Array.isArray(res.result) ? res.result.trainees : null) ||
+            (Array.isArray(res?.result) ? res.result : null) ||
+            (Array.isArray(res) ? res : []);
 
-              if (Array.isArray(rawTrainees) && rawTrainees.length > 0) {
-                const cleaned = rawTrainees.filter(
-                  (t: any) => !["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"].includes(t.id)
-                );
-                set({ trainees: deduplicateLocalTrainees(cleaned.length > 0 ? cleaned : rawTrainees) });
-                return;
-              }
-            } catch (tgErr) {
-              console.warn("[useCoachStore] tgcloud getCoachTrainees fallback to HTTP:", tgErr);
-            }
-          }
+          const DEMO_IDS = [
+            "trainee-1",
+            "trainee-2",
+            "trainee-3",
+            "trainee-4",
+            "trainee-5",
+            "trainee-6",
+          ];
+          const cleaned = Array.isArray(rawTrainees)
+            ? rawTrainees.filter((t) => !DEMO_IDS.includes(t.id))
+            : [];
 
-          // 2. Try POST /api/getCoachTrainees with TMA auth if initData available
-          const initData = tg?.initData;
-          try {
-            const headers: Record<string, string> = { "Content-Type": "application/json" };
-            if (initData) {
-              let authHeader = "";
-              try {
-                authHeader = window.btoa(encodeURIComponent(initData).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode(parseInt(p1, 16))));
-              } catch {
-                try {
-                  authHeader = window.btoa(initData);
-                } catch {}
-              }
-              if (authHeader) {
-                headers["Authorization"] = "TMA " + authHeader;
-              }
-            }
-            const tgHttpRes = await fetch("/api/getCoachTrainees", {
-              method: "POST",
-              headers,
-              body: JSON.stringify({}),
-            });
-            if (tgHttpRes.ok) {
-              const tgData = await tgHttpRes.json();
-              const rawTrainees =
-                tgData?.trainees ||
-                tgData?.result?.trainees ||
-                (Array.isArray(tgData?.result) ? tgData.result : null) ||
-                (Array.isArray(tgData) ? tgData : null);
-
-              if (Array.isArray(rawTrainees) && rawTrainees.length > 0) {
-                const cleaned = rawTrainees.filter(
-                  (t: any) => !["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"].includes(t.id)
-                );
-                set({ trainees: deduplicateLocalTrainees(cleaned.length > 0 ? cleaned : rawTrainees) });
-                return;
-              }
-            }
-          } catch (httpErr) {
-            console.warn("[useCoachStore] fetch /api/getCoachTrainees error:", httpErr);
-          }
-
-          // 3. HTTP Fallback to Next.js API (/api/coach/trainees)
-          const res = await fetch("/api/coach/trainees", {
-            cache: "no-store",
-            headers: { "Cache-Control": "no-cache" },
+          set({
+            trainees: deduplicateLocalTrainees(cleaned),
+            isDemoMode: false,
+            serverError: null,
+            lastSyncedAt: Date.now(),
           });
-          if (!res.ok) return;
-          const data = await res.json();
-          if (data.ok && Array.isArray(data.trainees)) {
-            set((state) => {
-              let currentList = [...state.trainees];
-              if (data.trainees.length > 0) {
-                // Drop initial mock demo athletes when real trainees are loaded from server
-                currentList = currentList.filter(
-                  (t) => !["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"].includes(t.id)
-                );
-              }
-              for (const serverT of data.trainees) {
-                const idx = currentList.findIndex(
-                  (t) =>
-                    (t.telegramChatId && serverT.telegramChatId && t.telegramChatId === serverT.telegramChatId) ||
-                    (t.username && serverT.username && t.username.toLowerCase() === serverT.username.toLowerCase()) ||
-                    t.id === serverT.id
-                );
-                if (idx >= 0) {
-                  // Merge workout history to prevent losing any local/recent workouts
-                  const existingWorkouts = currentList[idx].workoutHistory || [];
-                  const incomingWorkouts = serverT.workoutHistory || [];
-                  const mergedHistory = [...incomingWorkouts];
-                  for (const ew of existingWorkouts) {
-                    if (!mergedHistory.some((mw) => mw.workoutNumber === ew.workoutNumber && mw.microcycle === ew.microcycle)) {
-                      mergedHistory.push(ew);
-                    }
-                  }
-                  mergedHistory.sort((a, b) => (b.workoutNumber || 0) - (a.workoutNumber || 0));
-
-                  currentList[idx] = {
-                    ...currentList[idx],
-                    ...serverT,
-                    workoutHistory: mergedHistory,
-                    totalWorkouts: Math.max(serverT.totalWorkouts || 0, mergedHistory.length),
-                    currentWorkoutNumber: Math.min(36, Math.max(serverT.currentWorkoutNumber || 1, mergedHistory.length + 1)),
-                  };
-                } else {
-                  currentList.unshift(serverT);
-                }
-              }
-              return { trainees: deduplicateLocalTrainees(currentList) };
-            });
+        } catch (err: unknown) {
+          let message =
+            err instanceof Error ? err.message : "Не вдалося завантажити список атлетів";
+          if (err instanceof ServerlessTransportError) {
+            if (err.code === "AUTH_REQUIRED") {
+              message = "Відкрийте кабінет тренера всередині Telegram-бота (@athletic_smt_bot).";
+            } else if (err.parameters?.code === "FORBIDDEN") {
+              message = "Доступ дозволено лише Головному Тренеру (@OnyshchenkoSergey).";
+            } else if (err.code === "OFFLINE") {
+              message = "Відсутнє підключення до інтернету — показано кеш.";
+            }
           }
-        } catch (err) {
-          console.warn("[useCoachStore] fetchServerTrainees error:", err);
+          set({ serverError: message });
         } finally {
           set({ isLoadingServer: false });
         }
@@ -815,63 +746,152 @@ export const useCoachStore = create<CoachStoreState>()(
       setSearchQuery: (query) => set({ searchQuery: query }),
       setStatusFilter: (filter) => set({ statusFilter: filter }),
 
-      addTrainee: (newTrainee) =>
+      addTrainee: async (newTrainee) => {
+        const tempId = `trainee-tmp-${Date.now()}`;
         set((state) => ({
-          trainees: [
-            {
-              ...newTrainee,
-              id: `trainee-${Date.now()}`,
-            },
-            ...state.trainees,
-          ],
-        })),
+          trainees: [{ ...newTrainee, id: tempId }, ...state.trainees],
+          isDemoMode: false,
+        }));
 
-      updateTrainee: (id, updates) => {
-        void callTelegramServerless("adminUpdateTrainee", { action: "update", id, updates });
-        return set((state) => ({
+        try {
+          const res = await callTelegramServerless<{ ok?: boolean; telegramId?: number }>(
+            "adminUpdateTrainee",
+            {
+              action: "create_trainee",
+              updates: {
+                name: newTrainee.name,
+                alias: newTrainee.alias,
+                username: newTrainee.username,
+                telegramId: newTrainee.telegramChatId ? Number(newTrainee.telegramChatId) : undefined,
+                currentMicrocycle: newTrainee.currentMicrocycle,
+                currentWorkoutNumber: newTrainee.currentWorkoutNumber,
+                totalWorkouts: newTrainee.totalWorkouts,
+                weightKg: newTrainee.weightKg,
+                gender: newTrainee.gender,
+                age: newTrainee.age,
+                coachNotes: newTrainee.coachNotes,
+                status: newTrainee.status,
+              },
+            }
+          );
+
+          if (res?.ok && res.telegramId) {
+            const realId = `trainee-${res.telegramId}`;
+            set((state) => ({
+              trainees: state.trainees.map((t) =>
+                t.id === tempId
+                  ? { ...t, id: realId, telegramChatId: String(res.telegramId) }
+                  : t
+              ),
+              serverError: null,
+            }));
+          }
+        } catch (err: unknown) {
+          set({
+            serverError:
+              err instanceof Error ? err.message : "Помилка збереження нового атлета в БД",
+          });
+        }
+      },
+
+      updateTrainee: async (id, updates) => {
+        set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, ...updates } : t
           ),
         }));
+        try {
+          await callTelegramServerless("adminUpdateTrainee", {
+            action: "update",
+            id,
+            updates,
+          });
+          set({ serverError: null });
+        } catch (err: unknown) {
+          set({
+            serverError:
+              err instanceof Error
+                ? err.message
+                : "Не вдалося оновити профіль атлета на сервері",
+          });
+        }
       },
 
-      updateCoachNotes: (id, notes) =>
+      updateCoachNotes: async (id, notes) => {
         set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, coachNotes: notes } : t
           ),
-        })),
+        }));
+        try {
+          await callTelegramServerless("adminUpdateTrainee", {
+            action: "update",
+            id,
+            updates: { coachNotes: notes },
+          });
+          set({ serverError: null });
+        } catch (err: unknown) {
+          set({
+            serverError:
+              err instanceof Error ? err.message : "Не вдалося зберегти замітки тренера в БД",
+          });
+        }
+      },
 
-      blockTrainee: (id) => {
-        void callTelegramServerless("adminUpdateTrainee", { action: "update_status", id, newStatus: "blocked" });
-        return set((state) => ({
+      blockTrainee: async (id) => {
+        set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, status: "blocked" } : t
           ),
         }));
+        try {
+          await callTelegramServerless("adminUpdateTrainee", {
+            action: "update_status",
+            id,
+            newStatus: "blocked",
+          });
+        } catch (err: unknown) {
+          set({ serverError: err instanceof Error ? err.message : "Помилка блокування" });
+        }
       },
 
-      unblockTrainee: (id) => {
-        void callTelegramServerless("adminUpdateTrainee", { action: "update_status", id, newStatus: "active" });
-        return set((state) => ({
+      unblockTrainee: async (id) => {
+        set((state) => ({
           trainees: state.trainees.map((t) =>
             t.id === id ? { ...t, status: "active" } : t
           ),
         }));
+        try {
+          await callTelegramServerless("adminUpdateTrainee", {
+            action: "update_status",
+            id,
+            newStatus: "active",
+          });
+        } catch (err: unknown) {
+          set({ serverError: err instanceof Error ? err.message : "Помилка розблокування" });
+        }
       },
 
-      deleteTrainee: (id) => {
-        void callTelegramServerless("adminUpdateTrainee", { action: "delete", id });
-        return set((state) => ({
+      deleteTrainee: async (id) => {
+        set((state) => ({
           trainees: state.trainees.filter((t) => t.id !== id),
           selectedTraineeId: state.selectedTraineeId === id ? null : state.selectedTraineeId,
         }));
+        try {
+          await callTelegramServerless("adminUpdateTrainee", {
+            action: "delete",
+            id,
+          });
+        } catch (err: unknown) {
+          set({ serverError: err instanceof Error ? err.message : "Помилка видалення атлета" });
+        }
       },
 
       clearAllTrainees: () =>
         set({
           trainees: [],
           selectedTraineeId: null,
+          isDemoMode: false,
         }),
 
       registerLead: ({ name, username, telegramChatId }) =>
@@ -963,6 +983,8 @@ export const useCoachStore = create<CoachStoreState>()(
       resetToDefaultTrainees: () =>
         set({
           trainees: initialTrainees,
+          isDemoMode: true,
+          serverError: null,
           selectedTraineeId: null,
           searchQuery: "",
           statusFilter: "all",
@@ -981,14 +1003,17 @@ export const useCoachStore = create<CoachStoreState>()(
       storage: createJSONStorage(() => localStorage),
       onRehydrateStorage: () => (state) => {
         if (state && Array.isArray(state.trainees)) {
-          const hasRealTrainee = state.trainees.some(
-            (t) => !["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"].includes(t.id)
-          );
+          const DEMO_IDS = [
+            "trainee-1",
+            "trainee-2",
+            "trainee-3",
+            "trainee-4",
+            "trainee-5",
+            "trainee-6",
+          ];
           let list = state.trainees;
-          if (hasRealTrainee) {
-            list = list.filter(
-              (t) => !["trainee-1", "trainee-2", "trainee-3", "trainee-4", "trainee-5", "trainee-6"].includes(t.id)
-            );
+          if (!state.isDemoMode) {
+            list = list.filter((t) => !DEMO_IDS.includes(t.id));
           }
           list = list.map((t) => {
             if (t.totalWorkouts >= 36 && t.currentMicrocycle <= 2) {
@@ -1002,6 +1027,7 @@ export const useCoachStore = create<CoachStoreState>()(
             return t;
           });
           state.trainees = deduplicateLocalTrainees(list);
+          state.serverError = null;
         }
       },
     }

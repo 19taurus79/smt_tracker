@@ -48,6 +48,7 @@ export function SetRow({
 
   const currentWorkout = workouts.find((w) => w.id === workoutId);
   const isActive = activeWorkoutId === workoutId && currentWorkout?.status === "in_progress";
+  const effectiveRestSeconds = currentWorkout?.coachRestSeconds || defaultRestSeconds;
 
   const handleToggle = () => {
     if (!isActive) return;
@@ -56,7 +57,7 @@ export function SetRow({
       supersetId,
       exerciseId,
       set.setNumber,
-      defaultRestSeconds,
+      effectiveRestSeconds,
       soundEnabled,
       hapticsEnabled
     );
@@ -177,7 +178,7 @@ export function SetRow({
                 </div>
               )}
 
-              <div className="text-[11px] text-slate-400 flex items-center gap-1">
+              <div className="text-[11px] text-slate-400 flex items-center gap-1 flex-wrap">
                 <span>{t.workout.target}:</span>
                 <strong className={isMain ? "text-emerald-300" : "text-cyan-300"}>
                   {set.targetWeight} {t.common.kg}
@@ -185,6 +186,11 @@ export function SetRow({
                 <span>×</span>
                 <strong className="text-white">{set.targetReps}</strong>
                 <span>{t.common.reps}</span>
+                {set.coachTargetWeight !== undefined && (
+                  <span className="ml-1 px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[9px] font-bold">
+                    🎯 Тренер
+                  </span>
+                )}
               </div>
             </div>
           </div>

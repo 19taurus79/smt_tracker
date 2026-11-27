@@ -1,17 +1,8 @@
-import { api } from 'sdk';
-
-const rawChannel = (typeof process !== 'undefined' && process.env?.TELEGRAM_CHALLENGE_CHANNEL_ID) || '@athletic_league';
-const CHANNEL_ID = rawChannel.startsWith('@') || rawChannel.startsWith('-') ? rawChannel : `@${rawChannel}`;
-const BOT_USERNAME = (typeof process !== 'undefined' && process.env?.TELEGRAM_BOT_USERNAME) || 'athletic_smt_bot';
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import { api, EndpointError } from 'sdk';
+import { requireAuth } from '../lib/auth.js';
+import { APP_URL, BOT_USERNAME, CHANNEL_ID } from '../lib/constants.js';
+import { escapeHtml } from '../lib/html.js';
+import { withErrorGuard } from '../lib/errorService.js';
 
 function resolveTierTitle(scoreObj) {
   if (!scoreObj) return 'Активний Атлет';
@@ -32,7 +23,8 @@ function resolveTierTitle(scoreObj) {
   }
 }
 
-export default async function (input, context) {
+export default withErrorGuard('publishChallenge', async function publishChallenge(input, ctx) {
+  const user = requireAuth(ctx);
   const {
     workoutNumber = 1,
     microcycle = 1,
@@ -52,9 +44,11 @@ export default async function (input, context) {
     suggestedWeightsSummary = '',
   } = input || {};
 
-  const effectiveName = athleteName || context?.initData?.user?.first_name || 'Атлет SMT';
-  const effectiveUsername = athleteUsername || context?.initData?.user?.username || '';
-  const athleteDisplay = effectiveUsername ? `@${escapeHtml(effectiveUsername.replace(/^@/, ''))}` : escapeHtml(effectiveName);
+  const effectiveName = athleteName || user.first_name || 'Атлет SMT';
+  const effectiveUsername = athleteUsername || user.username || '';
+  const athleteDisplay = effectiveUsername
+    ? `@${escapeHtml(effectiveUsername.replace(/^@/, ''))}`
+    : escapeHtml(effectiveName);
 
   const cleanDuration = Number(durationSeconds) || 0;
   const minutes = Math.floor(cleanDuration / 60);
@@ -98,7 +92,8 @@ export default async function (input, context) {
     );
   } else {
     const tierTitle = resolveTierTitle(athleticScore);
-    const scoreVal = typeof athleticScore === 'object' ? athleticScore.score : Number(athleticScore) || 70;
+    const scoreVal =
+      typeof athleticScore === 'object' ? athleticScore.score : Number(athleticScore) || 70;
     const scoreDisplay = athleticScore
       ? `🏆 <b>ІНДЕКС АТЛЕТИЧНОСТІ:</b> ${scoreVal} / 100 [<b>${tierTitle}</b>]`
       : `⚡️ <b>Щільність:</b> ${Math.round(powerKgPerMin)} кг/хв`;
@@ -124,24 +119,20 @@ export default async function (input, context) {
   lines.push(
     ``,
     `━━━━━━━━━━━━━━━━━━`,
-    `🚀 <i>Приєднуйся до челенджу та забирай трекер:</i> @${escapeHtml(BOT_USERNAME.replace(/^@/, ''))}`
+    `🚀 <i>Приєднуйся до челенджу та забирай трекер:</i> @${escapeHtml(BOT_USERNAME)}`
   );
-
-  const cleanText = lines.join('\n');
 
   try {
     const res = await api.sendMessage({
       chat_id: CHANNEL_ID,
-      text: cleanText,
+      text: lines.join('\n'),
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: [
           [
             {
               text: '⚡️ Відкрити SMT-1 Трекер',
-              web_app: {
-                url: 'https://app8814128552.tgcloud.ai',
-              },
+              web_app: { url: APP_URL },
             },
           ],
         ],
@@ -155,7 +146,8 @@ export default async function (input, context) {
       channel: CHANNEL_ID,
     };
   } catch (err) {
-    console.error('[publishChallenge] Telegram API error:', err);
-    throw new Error(`Failed to publish to channel: ${err.message || String(err)}`);
+    throw new EndpointError(`Failed to publish to channel: ${err?.message || String(err)}`, {
+      code: 'CHANNEL_PUBLISH_FAILED',
+    });
   }
-}
+});

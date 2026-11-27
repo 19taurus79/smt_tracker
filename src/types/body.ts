@@ -25,20 +25,20 @@ export interface LinkedTelegramAccount {
 }
 
 export interface AppSettings {
-  language: AppLanguage;      // default: "uk"
+  language: AppLanguage; // default: "uk"
   defaultRestSeconds: number; // e.g. 30
-  weightIncrementKg: number;  // e.g. 2.5
+  weightIncrementKg: number; // e.g. 2.5
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   theme: "telegram" | "dark" | "light";
-  showForecastInAnalytics?: boolean; // toggle forecast on charts
-  keepScreenAwake?: boolean; // держать экран включенным во время тренировки
-  coachTelegramUsername?: string; // ник тренера в Telegram (@coach_alex)
-  traineeName?: string; // имя подопечного для отчетов тренеру
-  gender?: "male" | "female"; // для точного индекса атлетичности
+  showForecastInAnalytics?: boolean;
+  keepScreenAwake?: boolean;
+  coachTelegramUsername?: string;
+  traineeName?: string;
+  gender?: "male" | "female";
   userAge?: number;
-  storyBotUsername?: string; // ник бота/канала для виральной плашки в Stories
+  storyBotUsername?: string;
   linkedTelegramUser?: LinkedTelegramAccount | null;
   userRole?: UserRole;
+  localResetAt?: number;
 }
-

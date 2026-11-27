@@ -19,11 +19,12 @@ interface SettingsState extends AppSettings {
   linkTelegramAccount: (account: LinkedTelegramAccount) => void;
   unlinkTelegramAccount: () => void;
   setUserRole: (role: UserRole) => void;
+  setLocalResetAt: (ts: number) => void;
   resetSettings: () => void;
 }
 
 const defaultSettings: AppSettings = {
-  language: "uk", // За замовчуванням українська
+  language: "uk",
   defaultRestSeconds: 30,
   weightIncrementKg: 2.5,
   soundEnabled: true,
@@ -38,6 +39,7 @@ const defaultSettings: AppSettings = {
   storyBotUsername: "@athletic_smt_bot",
   linkedTelegramUser: null,
   userRole: "guest",
+  localResetAt: undefined,
 };
 
 export const useSettingsStore = create<SettingsState>()(
@@ -69,6 +71,7 @@ export const useSettingsStore = create<SettingsState>()(
           userRole: "guest",
         }),
       setUserRole: (userRole) => set({ userRole }),
+      setLocalResetAt: (localResetAt) => set({ localResetAt }),
       resetSettings: () => set(defaultSettings),
     }),
     {
@@ -77,4 +80,3 @@ export const useSettingsStore = create<SettingsState>()(
     }
   )
 );
-

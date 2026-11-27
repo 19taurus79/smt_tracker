@@ -1,13 +1,16 @@
-// Telegram WebApp SDK Safe Wrapper & Haptic/SafeArea/Fullscreen Manager
+// Telegram WebApp SDK Safe Wrapper, Readiness Barrier, Low-level Transport & Haptic Manager
 // Tailored for 100% Pure Telegram Mini App (TMA) Experience
 
 declare global {
   interface Window {
+    TelegramWebviewProxy?: unknown;
     Telegram?: {
       WebApp?: {
         ready: () => void;
         expand: () => void;
         close: () => void;
+        version?: string;
+        platform?: string;
         isExpanded: boolean;
         viewportHeight: number;
         viewportStableHeight: number;
@@ -34,22 +37,17 @@ declare global {
           auth_date?: number;
           hash?: string;
         };
-        // Bot API 8.0 Fullscreen
         requestFullscreen?: () => void;
         exitFullscreen?: () => void;
         isFullscreen?: boolean;
-        // Bot API 7.7+ Vertical Swipes Lock (prevents closing app while training)
         disableVerticalSwipes?: () => void;
         enableVerticalSwipes?: () => void;
         isVerticalSwipesEnabled?: boolean;
-        // Bot API 6.2+ Closing Confirmation
         enableClosingConfirmation?: () => void;
         disableClosingConfirmation?: () => void;
         isClosingConfirmationEnabled?: boolean;
-        // Colors & Theme
         setHeaderColor?: (color: string) => void;
         setBackgroundColor?: (color: string) => void;
-        // Native Back Button
         BackButton?: {
           isVisible: boolean;
           show: () => void;
@@ -57,13 +55,11 @@ declare global {
           onClick: (cb: () => void) => void;
           offClick: (cb: () => void) => void;
         };
-        // Native Taptic Engine Haptic Feedback
         HapticFeedback?: {
           impactOccurred: (style: "light" | "medium" | "heavy" | "rigid" | "soft") => void;
           notificationOccurred: (type: "error" | "success" | "warning") => void;
           selectionChanged: () => void;
         };
-        // Safe Areas (iOS Dynamic Island, notch, home bar)
         safeAreaInset?: {
           top: number;
           bottom: number;
@@ -76,7 +72,6 @@ declare global {
           left: number;
           right: number;
         };
-        // CloudStorage
         CloudStorage?: {
           setItem: (key: string, value: string, callback?: (error: Error | null, success?: boolean) => void) => void;
           getItem: (key: string, callback: (error: Error | null, value?: string) => void) => void;
@@ -84,9 +79,7 @@ declare global {
           removeItem: (key: string, callback?: (error: Error | null, success?: boolean) => void) => void;
           getKeys: (callback: (error: Error | null, keys?: string[]) => void) => void;
         };
-        // Telegram Stories Sharing (Bot API 7.8+)
         shareToStory?: (mediaUrl: string, params?: { text?: string; widget_link?: { url: string; name?: string } }) => void;
-        // Telegram Serverless call
         Serverless?: {
           call: (endpoint: string, input: unknown, callback: (err: unknown, result: unknown) => void) => void;
         };
@@ -98,6 +91,304 @@ declare global {
   }
 }
 
+export type TransportErrorCode =
+  | "AUTH_REQUIRED"
+  | "OFFLINE"
+  | "TIMEOUT"
+  | "ENDPOINT_ERROR"
+  | "SERVER_ERROR"
+  | "NETWORK_ERROR";
+
+export class ServerlessTransportError extends Error {
+  code: TransportErrorCode;
+  status?: number;
+  endpoint: string;
+  parameters?: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    options: {
+      code: TransportErrorCode;
+      endpoint: string;
+      status?: number;
+      parameters?: Record<string, unknown>;
+    }
+  ) {
+    super(message);
+    this.name = "ServerlessTransportError";
+    this.code = options.code;
+    this.endpoint = options.endpoint;
+    this.status = options.status;
+    this.parameters = options.parameters;
+  }
+}
+
+interface RawServerlessErrShape {
+  type?: string;
+  code?: number;
+  message?: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+}
+
+let sdkReadyPromise: Promise<boolean> | null = null;
+
+export function ensureTelegramSdkReady(timeoutMs = 1500): Promise<boolean> {
+  if (typeof window === "undefined") return Promise.resolve(false);
+
+  const checkReady = () => {
+    const tg = window.Telegram?.WebApp;
+    return Boolean(tg && (tg.Serverless?.call || tg.initData));
+  };
+
+  if (checkReady()) return Promise.resolve(true);
+  if (sdkReadyPromise) return sdkReadyPromise;
+
+  sdkReadyPromise = new Promise<boolean>((resolve) => {
+    const start = Date.now();
+    const looksLikeTmaContext =
+      window.location.hash.includes("tgWebAppData=") ||
+      Boolean(window.TelegramWebviewProxy) ||
+      Boolean(window.Telegram?.WebApp);
+
+    const effectiveTimeout = looksLikeTmaContext ? timeoutMs : Math.min(timeoutMs, 450);
+
+    const interval = window.setInterval(() => {
+      if (checkReady()) {
+        window.clearInterval(interval);
+        sdkReadyPromise = null;
+        resolve(true);
+        return;
+      }
+      if (Date.now() - start >= effectiveTimeout) {
+        window.clearInterval(interval);
+        sdkReadyPromise = null;
+        resolve(Boolean(window.Telegram?.WebApp?.initData || window.Telegram?.WebApp?.Serverless));
+      }
+    }, 30);
+  });
+
+  return sdkReadyPromise;
+}
+
+export function getTelegramInitData(): string {
+  if (typeof window === "undefined") return "";
+  const direct = window.Telegram?.WebApp?.initData;
+  if (direct) return direct;
+
+  try {
+    const hash = window.location.hash;
+    if (hash && hash.includes("tgWebAppData=")) {
+      const match = hash.match(/tgWebAppData=([^&]+)/);
+      if (match && match[1]) {
+        return decodeURIComponent(match[1]);
+      }
+    }
+  } catch {}
+  return "";
+}
+
+function safeBtoa(str: string): string {
+  try {
+    return window.btoa(str);
+  } catch {
+    try {
+      return window.btoa(
+        encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_, p1: string) =>
+          String.fromCharCode(parseInt(p1, 16))
+        )
+      );
+    } catch {
+      return "";
+    }
+  }
+}
+
+function unwrapServerlessResponse<T>(data: unknown): T {
+  if (data && typeof data === "object" && "result" in data) {
+    const inner = (data as { result?: unknown }).result;
+    if (inner !== undefined) {
+      return inner as T;
+    }
+  }
+  return data as T;
+}
+
+/**
+ * Low-level strict transport to tgcloud endpoints (/api/<endpoint>).
+ */
+export async function rawServerlessCall<T = Record<string, unknown>>(
+  endpoint: string,
+  payload: unknown = {},
+  options?: { timeoutMs?: number }
+): Promise<T> {
+  if (typeof window === "undefined") {
+    throw new ServerlessTransportError("Server-side execution not allowed", {
+      code: "AUTH_REQUIRED",
+      endpoint,
+    });
+  }
+
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new ServerlessTransportError("No internet connection", {
+      code: "OFFLINE",
+      endpoint,
+    });
+  }
+
+  await ensureTelegramSdkReady();
+
+  const tg = window.Telegram?.WebApp;
+  const timeoutMs = options?.timeoutMs ?? 12000;
+
+  if (tg?.Serverless && typeof tg.Serverless.call === "function") {
+    return await new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(
+            new ServerlessTransportError(`Request timeout after ${timeoutMs}ms (${endpoint})`, {
+              code: "TIMEOUT",
+              endpoint,
+            })
+          );
+        }
+      }, timeoutMs);
+
+      try {
+        tg.Serverless!.call(endpoint, payload, (err: unknown, res: unknown) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+
+          if (err) {
+            const shape: RawServerlessErrShape =
+              typeof err === "object" && err !== null ? (err as RawServerlessErrShape) : {};
+            const errType = String(shape.type || "");
+            const errMsg = String(shape.message || shape.description || err || "Endpoint error");
+            const isAuth =
+              shape.code === 401 ||
+              errType === "UNAUTHORIZED" ||
+              /401|unauthorized/i.test(errMsg);
+
+            reject(
+              new ServerlessTransportError(errMsg, {
+                code: isAuth
+                  ? "AUTH_REQUIRED"
+                  : errType === "ENDPOINT_ERROR"
+                  ? "ENDPOINT_ERROR"
+                  : "SERVER_ERROR",
+                endpoint,
+                status: isAuth ? 401 : errType === "ENDPOINT_ERROR" ? 400 : 500,
+                parameters: shape.parameters,
+              })
+            );
+            return;
+          }
+
+          resolve(unwrapServerlessResponse<T>(res));
+        });
+      } catch (sdkErr: unknown) {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          const msg = sdkErr instanceof Error ? sdkErr.message : String(sdkErr);
+          reject(
+            new ServerlessTransportError(msg, {
+              code: "SERVER_ERROR",
+              endpoint,
+            })
+          );
+        }
+      }
+    });
+  }
+
+  const initData = getTelegramInitData();
+  if (!initData) {
+    throw new ServerlessTransportError(
+      "Откройте приложение внутри Telegram-бота (отсутствует Telegram initData)",
+      {
+        code: "AUTH_REQUIRED",
+        status: 401,
+        endpoint,
+      }
+    );
+  }
+
+  const authHeader = safeBtoa(initData);
+  if (!authHeader) {
+    throw new ServerlessTransportError("Failed encoding Telegram initData", {
+      code: "AUTH_REQUIRED",
+      status: 401,
+      endpoint,
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`/api/${endpoint}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `TMA ${authHeader}`,
+      },
+      body: JSON.stringify(payload ?? {}),
+      signal: controller.signal,
+    });
+
+    let data: Record<string, unknown> | null = null;
+    try {
+      data = (await res.json()) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+
+    if (res.status === 401) {
+      throw new ServerlessTransportError(
+        String(data?.description || "Сессия Telegram не авторизована (401)"),
+        { code: "AUTH_REQUIRED", status: 401, endpoint }
+      );
+    }
+
+    if (!res.ok || data?.ok === false) {
+      const code =
+        data?.error_type === "ENDPOINT_ERROR" || res.status === 400
+          ? "ENDPOINT_ERROR"
+          : "SERVER_ERROR";
+      throw new ServerlessTransportError(
+        String(data?.description || data?.message || data?.error || `HTTP ${res.status} (${endpoint})`),
+        {
+          code,
+          status: res.status,
+          endpoint,
+          parameters: (data?.parameters as Record<string, unknown> | undefined),
+        }
+      );
+    }
+
+    return unwrapServerlessResponse<T>(data);
+  } catch (err: unknown) {
+    if (err instanceof ServerlessTransportError) throw err;
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ServerlessTransportError(`Timeout invoking ${endpoint}`, {
+        code: "TIMEOUT",
+        endpoint,
+      });
+    }
+    const msg = err instanceof Error ? err.message : `Network failure invoking ${endpoint}`;
+    throw new ServerlessTransportError(msg, {
+      code: "NETWORK_ERROR",
+      endpoint,
+    });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export function isTelegramWebApp(): boolean {
   if (typeof window === "undefined") return false;
   return Boolean(window.Telegram?.WebApp?.initData || window.Telegram?.WebApp?.initDataUnsafe?.user);
@@ -106,7 +397,6 @@ export function isTelegramWebApp(): boolean {
 export function getTelegramUser() {
   if (typeof window === "undefined") return null;
 
-  // 1. Direct initDataUnsafe.user
   let user = window.Telegram?.WebApp?.initDataUnsafe?.user;
   if (user?.id) {
     try {
@@ -116,9 +406,8 @@ export function getTelegramUser() {
     return user;
   }
 
-  // 2. Parse initData query string
   try {
-    const rawInitData = window.Telegram?.WebApp?.initData;
+    const rawInitData = getTelegramInitData();
     if (rawInitData) {
       const params = new URLSearchParams(rawInitData);
       const userStr = params.get("user");
@@ -126,33 +415,13 @@ export function getTelegramUser() {
         user = JSON.parse(userStr);
         if (user?.id) {
           localStorage.setItem("smt_tg_user_id", String(user.id));
+          localStorage.setItem("smt_tg_user_data", JSON.stringify(user));
           return user;
         }
       }
     }
   } catch {}
 
-  // 3. Parse tgWebAppData from location hash
-  try {
-    const hash = window.location.hash;
-    if (hash && hash.includes("tgWebAppData=")) {
-      const match = hash.match(/tgWebAppData=([^&]+)/);
-      if (match && match[1]) {
-        const decoded = decodeURIComponent(match[1]);
-        const params = new URLSearchParams(decoded);
-        const userStr = params.get("user");
-        if (userStr) {
-          user = JSON.parse(userStr);
-          if (user?.id) {
-            localStorage.setItem("smt_tg_user_id", String(user.id));
-            return user;
-          }
-        }
-      }
-    }
-  } catch {}
-
-  // 4. Fallback to cached user in localStorage
   try {
     const cachedData = localStorage.getItem("smt_tg_user_data");
     if (cachedData) {
@@ -175,35 +444,24 @@ export function initTelegramWebApp(): void {
   if (!tg) return;
 
   try {
-    // 1. Mark ready
     tg.ready();
-
-    // 2. Expand to full viewport
     tg.expand();
 
-    // 3. Request true fullscreen (Bot API 8.0)
     if (typeof tg.requestFullscreen === "function") {
       try {
         tg.requestFullscreen();
-      } catch (e) {
-        console.warn("requestFullscreen call:", e);
-      }
+      } catch {}
     }
 
-    // 4. Disable vertical swipes (Bot API 7.7+)
-    // CRITICAL: prevents accidental app minimize when scrolling / tapping in workout
     if (typeof tg.disableVerticalSwipes === "function") {
       try {
         tg.disableVerticalSwipes();
-      } catch (e) {
-        console.warn("disableVerticalSwipes call:", e);
-      }
+      } catch {}
     }
 
-    // 5. Header and background theme styling
     if (typeof tg.setHeaderColor === "function") {
       try {
-        tg.setHeaderColor("#020617"); // slate-950
+        tg.setHeaderColor("#020617");
       } catch {}
     }
     if (typeof tg.setBackgroundColor === "function") {
@@ -212,10 +470,11 @@ export function initTelegramWebApp(): void {
       } catch {}
     }
 
-    // 6. Safe Area insets
     const updateSafeArea = () => {
       const root = document.documentElement;
-      const isTg = Boolean(window.Telegram?.WebApp?.initData || window.Telegram?.WebApp?.initDataUnsafe?.user);
+      const isTg = Boolean(
+        window.Telegram?.WebApp?.initData || window.Telegram?.WebApp?.initDataUnsafe?.user
+      );
       if (isTg) {
         root.classList.add("is-telegram");
         document.body?.classList.add("is-telegram");
@@ -235,14 +494,12 @@ export function initTelegramWebApp(): void {
         root.style.setProperty("--tg-content-safe-area-inset-bottom", `${tg.contentSafeAreaInset.bottom}px`);
       }
 
-      // In fullscreen TMA, Telegram overlay buttons ([✕ Закрити] and [⋮]) require at least 62px clearance
       const effectiveTop = Math.max(safeTop, contentTop, isTg ? 62 : 0);
       root.style.setProperty("--tma-top-padding", `${effectiveTop}px`);
     };
 
     updateSafeArea();
 
-    // Official event listeners
     tg.onEvent("safeAreaChanged", updateSafeArea);
     tg.onEvent("contentSafeAreaChanged", updateSafeArea);
     tg.onEvent("fullscreenChanged", updateSafeArea);
@@ -251,9 +508,6 @@ export function initTelegramWebApp(): void {
   }
 }
 
-/**
- * Configure Workout Mode: lock swipes and enable confirmation on close
- */
 export function setWorkoutActiveMode(isActive: boolean): void {
   if (typeof window === "undefined") return;
   const tg = window.Telegram?.WebApp;
@@ -269,9 +523,6 @@ export function setWorkoutActiveMode(isActive: boolean): void {
   } catch {}
 }
 
-/**
- * Native Taptic Engine Haptic Feedback
- */
 export type HapticType =
   | "impact"
   | "selection"
@@ -304,15 +555,11 @@ export function triggerHaptic(type: HapticType = "medium"): void {
         haptic.impactOccurred(type);
         return;
       }
-      // default impact
       haptic.impactOccurred("medium");
       return;
-    } catch {
-      // fallback
-    }
+    } catch {}
   }
 
-  // Fallback for desktop / regular browser vibration
   if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
     try {
       if (type === "success") {
@@ -330,9 +577,6 @@ export function triggerHaptic(type: HapticType = "medium"): void {
   }
 }
 
-/**
- * Native Telegram BackButton integration
- */
 export function registerTgBackButton(onBack: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const tg = window.Telegram?.WebApp;

@@ -4,6 +4,9 @@ import {
   ExerciseDefinition,
   WorkoutSession,
   WarmupItem,
+  WorkoutRecommendation,
+  CoachRecommendedExercise,
+  SetRecord,
 } from "@/types/smt";
 import {
   generateFullProgram,
@@ -123,6 +126,31 @@ interface WorkoutState {
   loadDemoData: () => void;
   resetAllWorkouts: () => void;
   setWorkouts: (workouts: WorkoutSession[]) => void;
+  applyCoachRecommendations: (recs: WorkoutRecommendation[]) => number[];
+  hydrateFromServerLogs: (
+    logs: Array<{
+      workoutNumber: number;
+      microcycle: number;
+      completedAt?: string;
+      durationSeconds?: number;
+      tonnageKg?: number;
+      powerKgPerMin?: number;
+      notes?: string;
+      exercises?: Array<{
+        exerciseId?: string;
+        name: string;
+        weight?: number;
+        reps?: number;
+        setsCount?: number;
+        sets?: Array<{
+          setNumber: number;
+          actualWeight?: number;
+          actualReps?: number;
+          completed?: boolean;
+        }>;
+      }>;
+    }>
+  ) => void;
 }
 
 export const useWorkoutStore = create<WorkoutState>()(
@@ -162,6 +190,14 @@ export const useWorkoutStore = create<WorkoutState>()(
           workoutAccumulatedSeconds: 0,
           isStopwatchRunning: false,
         });
+        import("./useRecommendationStore")
+          .then(({ useRecommendationStore }) => {
+            const recs = useRecommendationStore.getState().recommendations;
+            if (recs.length > 0) {
+              get().applyCoachRecommendations(recs);
+            }
+          })
+          .catch(() => {});
       },
 
       updateExercise1RM: (exerciseId, oneRepMax) => {
@@ -228,6 +264,17 @@ export const useWorkoutStore = create<WorkoutState>()(
             return w;
           }),
         });
+
+        // Pull latest coach recommendations so any recently updated weights apply immediately
+        import("./useRecommendationStore")
+          .then(({ useRecommendationStore }) => {
+            const store = useRecommendationStore.getState();
+            if (store.recommendations.length > 0) {
+              get().applyCoachRecommendations(store.recommendations);
+            }
+            return store.fetchRecommendations();
+          })
+          .catch(() => {});
       },
 
       resetWorkout: (workoutId) => {
@@ -273,6 +320,14 @@ export const useWorkoutStore = create<WorkoutState>()(
             };
           }),
         });
+        import("./useRecommendationStore")
+          .then(({ useRecommendationStore }) => {
+            const recs = useRecommendationStore.getState().recommendations;
+            if (recs.length > 0) {
+              get().applyCoachRecommendations(recs);
+            }
+          })
+          .catch(() => {});
       },
 
       restartWorkout: (workoutId) => {
@@ -755,6 +810,11 @@ export const useWorkoutStore = create<WorkoutState>()(
 
       resetAllWorkouts: () => {
         const { exercises } = get();
+        import("./useSettingsStore")
+          .then(({ useSettingsStore }) => {
+            useSettingsStore.getState().setLocalResetAt(Date.now());
+          })
+          .catch(() => {});
         set({
           workouts: generateFullProgram(exercises, 2.5),
           activeWorkoutId: null,
@@ -768,6 +828,205 @@ export const useWorkoutStore = create<WorkoutState>()(
       },
 
       setWorkouts: (workouts) => set({ workouts }),
+
+      applyCoachRecommendations: (recs) => {
+        if (!Array.isArray(recs) || recs.length === 0) return [];
+        const appliedIds: number[] = [];
+
+        const resolveCanonicalKey = (val: string) => {
+          const s = String(val || "").toLowerCase();
+          if (s.includes("close_grip") || s.includes("узким") || s.includes("вузьк") || s.includes("close")) {
+            return "close_grip_bench";
+          }
+          if (s.includes("bench") || s.includes("лежа")) return "bench_press";
+          if (s.includes("pull") || s.includes("подтягивания") || s.includes("підтягування") || s.includes("тяга")) {
+            return "pull_ups";
+          }
+          if (s.includes("bicep") || s.includes("бицепс") || s.includes("біцепс")) return "biceps_curl";
+          if (s.includes("squat") || s.includes("присед") || s.includes("присідан")) return "squat";
+          if (s.includes("ohp") || s.includes("армей") || s.includes("армій") || s.includes("стоя") || s.includes("shoulder")) {
+            return "ohp";
+          }
+          return s;
+        };
+
+        const findMatchingExercise = (
+          ex: { exerciseId: string; name: string },
+          plan: CoachRecommendedExercise[]
+        ) => {
+          const exact = plan.find((p) => p.exerciseId === ex.exerciseId);
+          if (exact) return exact;
+          const targetKey = resolveCanonicalKey(ex.exerciseId || ex.name);
+          return plan.find((p) => resolveCanonicalKey(p.exerciseId || p.name) === targetKey);
+        };
+
+        set((state) => {
+          let changed = false;
+          const nextWorkouts = state.workouts.map((w) => {
+            if (w.status === "completed") return w;
+
+            const matchingRec = recs.find((r) => {
+              if (r.status === "archived" || r.status === "completed") return false;
+              if (Number(r.workoutNumber) === Number(w.workoutNumber)) return true;
+              const inMkc = ((Number(w.workoutNumber) - 1) % 9) + 1;
+              return (
+                Number(r.microcycle) === Number(w.microcycle) &&
+                Number(r.workoutInMicrocycle) === inMkc
+              );
+            });
+
+            if (!matchingRec || !Array.isArray(matchingRec.plan) || matchingRec.plan.length === 0) {
+              return w;
+            }
+
+            if (
+              w.coachRecommendationId === matchingRec.id &&
+              w.coachAssignedAt === matchingRec.updatedAt
+            ) {
+              return w;
+            }
+
+            changed = true;
+            appliedIds.push(matchingRec.id);
+
+            const isUpcoming = w.status === "upcoming";
+            const nextSupersets = w.supersets.map((ss) => ({
+              ...ss,
+              exercises: ss.exercises.map((ex) => {
+                const recEx = findMatchingExercise(ex, matchingRec.plan);
+                if (!recEx) return ex;
+
+                const plannedSets =
+                  Array.isArray(recEx.sets) && recEx.sets.length > 0
+                    ? recEx.sets
+                    : Array.from({ length: Math.max(1, recEx.setsCount || 4) }, (_, idx) => ({
+                        setNumber: idx + 1,
+                        targetWeight: recEx.targetWeight,
+                        targetReps: recEx.targetReps,
+                      }));
+
+                let updatedSets: SetRecord[];
+                if (isUpcoming) {
+                  updatedSets = plannedSets.map((ps, idx) => ({
+                    id: `${ex.exerciseId}-set-${idx + 1}`,
+                    setNumber: idx + 1,
+                    targetWeight: Number(ps.targetWeight ?? recEx.targetWeight) || 0,
+                    targetReps: Number(ps.targetReps ?? recEx.targetReps) || 10,
+                    coachTargetWeight: Number(ps.targetWeight ?? recEx.targetWeight) || 0,
+                    coachTargetReps: Number(ps.targetReps ?? recEx.targetReps) || 10,
+                    completed: false,
+                  }));
+                } else {
+                  // For active in_progress workouts: never clobber completed or manually entered sets
+                  updatedSets = ex.sets.map((s, idx) => {
+                    const ps = plannedSets[idx] || plannedSets[plannedSets.length - 1];
+                    if (!ps) return s;
+                    const coachW = Number(ps.targetWeight ?? recEx.targetWeight) || s.targetWeight;
+                    const coachR = Number(ps.targetReps ?? recEx.targetReps) || s.targetReps;
+                    if (s.completed || s.actualWeight !== undefined) {
+                      return {
+                        ...s,
+                        coachTargetWeight: coachW,
+                        coachTargetReps: coachR,
+                      };
+                    }
+                    return {
+                      ...s,
+                      targetWeight: coachW,
+                      targetReps: coachR,
+                      coachTargetWeight: coachW,
+                      coachTargetReps: coachR,
+                    };
+                  });
+                }
+
+                return {
+                  ...ex,
+                  coachRecommended: true,
+                  coachNote: recEx.note || undefined,
+                  sets: updatedSets,
+                };
+              }),
+            }));
+
+            return {
+              ...w,
+              supersets: nextSupersets,
+              coachRecommendationId: matchingRec.id,
+              coachNote: matchingRec.coachNote || undefined,
+              coachRestSeconds: matchingRec.restSeconds || undefined,
+              coachAssignedAt: matchingRec.updatedAt,
+            };
+          });
+
+          return changed ? { workouts: nextWorkouts } : state;
+        });
+
+        return appliedIds;
+      },
+
+      hydrateFromServerLogs: (logs) => {
+        if (!Array.isArray(logs) || logs.length === 0) return;
+        set((state) => {
+          const updated = state.workouts.map((w) => {
+            const match = logs.find(
+              (l) =>
+                Number(l.workoutNumber) === Number(w.workoutNumber) &&
+                Number(l.microcycle) === Number(w.microcycle)
+            );
+            if (!match) return w;
+
+            const serverExList = Array.isArray(match.exercises) ? match.exercises : [];
+            const nextSupersets = w.supersets.map((ss) => ({
+              ...ss,
+              exercises: ss.exercises.map((ex) => {
+                const exMatch = serverExList.find(
+                  (sx) =>
+                    sx.exerciseId === ex.exerciseId ||
+                    String(sx.name || "").toLowerCase().includes(ex.name.split(" ")[0].toLowerCase())
+                );
+                if (!exMatch) return ex;
+                if (Array.isArray(exMatch.sets) && exMatch.sets.length > 0) {
+                  return {
+                    ...ex,
+                    sets: ex.sets.map((s) => {
+                      const sMatch = exMatch.sets!.find((item) => Number(item.setNumber) === s.setNumber);
+                      if (!sMatch) return s;
+                      return {
+                        ...s,
+                        actualWeight: Number(sMatch.actualWeight ?? exMatch.weight ?? s.targetWeight),
+                        actualReps: Number(sMatch.actualReps ?? exMatch.reps ?? s.targetReps),
+                        completed: sMatch.completed !== undefined ? Boolean(sMatch.completed) : true,
+                      };
+                    }),
+                  };
+                }
+                return {
+                  ...ex,
+                  sets: ex.sets.map((s, idx) => ({
+                    ...s,
+                    actualWeight: Number(exMatch.weight ?? s.targetWeight),
+                    actualReps: Number(exMatch.reps ?? s.targetReps),
+                    completed: idx < (Number(exMatch.setsCount) || ex.sets.length),
+                  })),
+                };
+              }),
+            }));
+
+            return {
+              ...w,
+              status: "completed" as const,
+              completedAt: match.completedAt || new Date().toISOString(),
+              durationSeconds: Number(match.durationSeconds) || 0,
+              tonnageKg: Number(match.tonnageKg) || 0,
+              powerKgPerMin: Number(match.powerKgPerMin) || 0,
+              notes: match.notes || undefined,
+              supersets: nextSupersets,
+            };
+          });
+          return { workouts: updated };
+        });
+      },
     }),
     {
       name: "smt_workouts_v2",

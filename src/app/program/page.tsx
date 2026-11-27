@@ -11,20 +11,23 @@ import { InitialSetupModal } from "@/components/program/InitialSetupModal";
 import { PrepCalculatorModal } from "@/components/prep/PrepCalculatorModal";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
+import { useIsMounted } from "@/lib/hooks/useIsMounted";
 
 export default function ProgramPage() {
   const router = useRouter();
-  const { workouts, restartWorkout, startWorkout } = useWorkoutStore();
+  const { workouts, startWorkout } = useWorkoutStore();
   const { t, language } = useTranslation();
   const [selectedMkc, setSelectedMkc] = useState<number | "all">("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "upcoming" | "completed">("all");
   const [isSetupOpen, setIsSetupOpen] = useState(false);
   const [isPrepCalcOpen, setIsPrepCalcOpen] = useState(false);
   const [selectedReportWorkout, setSelectedReportWorkout] = useState<WorkoutSession | null>(null);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useIsMounted();
 
   useEffect(() => {
-    setMounted(true);
+    import("@/lib/store/useRecommendationStore")
+      .then(({ useRecommendationStore }) => useRecommendationStore.getState().fetchRecommendations())
+      .catch(() => {});
   }, []);
 
   if (!mounted) {
