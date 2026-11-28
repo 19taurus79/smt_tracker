@@ -28,7 +28,13 @@ import {
 } from "@/lib/tma/telegram";
 import { flushPendingErrors, reportError } from "@/lib/errors/errorService";
 
-export type SyncHealthStatus = "idle" | "syncing" | "synced" | "offline" | "error";
+export type SyncHealthStatus =
+  | "idle"
+  | "syncing"
+  | "synced"
+  | "offline"
+  | "auth_required"
+  | "error";
 
 interface SyncStatusState {
   status: SyncHealthStatus;
@@ -221,6 +227,9 @@ export async function reconcileAthleteData(options?: {
     };
   }
 
+  if (options?.force) {
+    lastCompletedRunAt = 0;
+  }
   if (!options?.force && inFlightReconcile) return inFlightReconcile;
   if (!options?.force && Date.now() - lastCompletedRunAt < 8000) {
     const queueCount = getOfflineQueue().length;
@@ -259,9 +268,12 @@ export async function reconcileAthleteData(options?: {
     );
 
     if (!hasTmaAuth) {
+      const authMsg = "Відкрийте через Telegram-бот для синхронізації з тренером";
       syncStore.setSyncStatus({
-        status: "idle",
+        status: "auth_required",
         pendingQueueCount: getOfflineQueue().length,
+        lastMessage: authMsg,
+        lastError: null,
       });
       return {
         ok: false,
@@ -269,7 +281,7 @@ export async function reconcileAthleteData(options?: {
         reconciledMeasurements: 0,
         hydratedFromServer: false,
         recommendationsCount: 0,
-        summaryMessage: "Відкрийте у Telegram для синхронізації",
+        summaryMessage: authMsg,
       };
     }
 

@@ -7,7 +7,7 @@ import {
   ensureTelegramSdkReady,
 } from "@/lib/tma/telegram";
 import { initCloudSync } from "@/lib/tma/cloudStorage";
-import { reconcileAthleteData } from "@/lib/tma/reconcile";
+import { reconcileAthleteData, useSyncStatusStore } from "@/lib/tma/reconcile";
 import { installGlobalErrorHandlers } from "@/lib/errors/errorService";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { isCoachAccount, MASTER_COACH_USERNAME } from "@/lib/auth/roles";
@@ -18,6 +18,7 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     installGlobalErrorHandlers();
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const bootstrap = async () => {
       await ensureTelegramSdkReady();
@@ -51,7 +52,24 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
 
         // 3. Initialize CloudSync listeners & run full Athlete <-> Coach reconciliation
         initCloudSync();
-        void reconcileAthleteData({ trigger: "boot" });
+        const res = await reconcileAthleteData({ trigger: "boot" });
+        if (
+          !cancelled &&
+          !res.ok &&
+          useSyncStatusStore.getState().status === "auth_required"
+        ) {
+          const inWebView =
+            Boolean(window.TelegramWebviewProxy) ||
+            Boolean(window.Telegram?.WebApp) ||
+            window.location.hash.includes("tgWebAppData=");
+          if (inWebView) {
+            retryTimer = setTimeout(() => {
+              if (!cancelled) {
+                void reconcileAthleteData({ force: true, trigger: "boot_retry" });
+              }
+            }, 2500);
+          }
+        }
       }
     };
 
@@ -67,13 +85,20 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       void reconcileAthleteData({ trigger: "focus" });
     };
 
+    const handleOnline = () => {
+      void reconcileAthleteData({ force: true, trigger: "online" });
+    };
+
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("online", handleOnline);
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("online", handleOnline);
     };
   }, [linkedTelegramUser?.id, linkTelegramAccount, setCoachTelegramUsername]);
 

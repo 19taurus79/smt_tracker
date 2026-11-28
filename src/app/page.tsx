@@ -47,6 +47,7 @@ import { PrepWorkoutModal } from "@/components/prep/PrepWorkoutModal";
 import { PrepCalculatorModal } from "@/components/prep/PrepCalculatorModal";
 import { DEFAULT_EXERCISES } from "@/lib/smt/generator";
 import { useIsMounted } from "@/lib/hooks/useIsMounted";
+import { SyncBannerCard } from "@/components/tma/SyncBannerCard";
 
 export default function HomePage() {
   const router = useRouter();
@@ -168,6 +169,8 @@ export default function HomePage() {
 
   return (
     <div className="space-y-4 sm:space-y-6 animate-in fade-in duration-300">
+      <SyncBannerCard />
+
       {/* Hero: Next Workout Card */}
       {currentOrNextWorkout && (
         <Card className="relative overflow-hidden border-emerald-500/40 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/40 shadow-2xl">

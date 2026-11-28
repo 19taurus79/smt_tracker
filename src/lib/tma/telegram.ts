@@ -133,7 +133,7 @@ interface RawServerlessErrShape {
 
 let sdkReadyPromise: Promise<boolean> | null = null;
 
-export function ensureTelegramSdkReady(timeoutMs = 1500): Promise<boolean> {
+export function ensureTelegramSdkReady(timeoutMs = 3500): Promise<boolean> {
   if (typeof window === "undefined") return Promise.resolve(false);
 
   const checkReady = () => {

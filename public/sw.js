@@ -1,5 +1,5 @@
-// SMT-1 Service Worker v2 (Robust offline & safe chunk loading for Next.js)
-const CACHE_NAME = "smt1-cache-v2";
+// SMT-1 Service Worker v3 (Robust offline & safe chunk loading for Next.js)
+const CACHE_NAME = "smt1-cache-v3";
 const STATIC_ASSETS = [
   "/manifest.json",
   "/icon-192.png",
