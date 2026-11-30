@@ -125,23 +125,35 @@ export function SyncBannerCard() {
       ? "border-emerald-500/25 bg-slate-900/75"
       : "border-white/10 bg-slate-900/75";
 
+  const hasDiagnosticError = status === "error" || status === "auth_required";
+  const hostInfo = typeof window !== "undefined" ? window.location.host : "";
+
   return (
     <div
       className={`rounded-2xl border px-3 py-2.5 flex flex-col gap-2 transition-colors ${containerStyle}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          {renderStatusIcon()}
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-100 truncate">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
+          <div className="pt-0.5">{renderStatusIcon()}</div>
+          <div className="min-w-0 flex-1">
+            <p
+              className={`text-xs font-bold text-slate-100 ${
+                hasDiagnosticError ? "break-words whitespace-normal leading-snug" : "truncate"
+              }`}
+            >
               {getStatusHeadline()}
             </p>
-            <p className="text-[10px] text-slate-400 truncate">
+            <p
+              className={`text-[10px] text-slate-400 mt-0.5 ${
+                hasDiagnosticError ? "break-words whitespace-normal" : "truncate"
+              }`}
+            >
               {manualFeedback ||
                 lastMessage ||
                 (pendingQueueCount > 0
                   ? `У черзі на відправку: ${pendingQueueCount}`
                   : `Telegram Serverless • ${APP_BUILD_TAG}`)}
+              {hasDiagnosticError && hostInfo ? ` (${hostInfo})` : ""}
             </p>
           </div>
         </div>

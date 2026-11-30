@@ -497,32 +497,54 @@ export async function reconcileAthleteData(options?: {
         profileDiff ||
         shouldPushUserState
       ) {
-        const pushRes = await callTelegramServerless<ReconcilePullResponse>(
-          "reconcileAthleteState",
-          {
-            action: "push_reconcile",
-            workoutsToSync,
-            measurementsToSync,
-            profile: {
-              firstName: effectiveFirstName,
-              username: effectiveUsername,
-              gender: settingsState.gender || "male",
-              age: settingsState.userAge || 28,
-              currentMicrocycle: nextUpcoming?.microcycle || 1,
-              currentWorkout: nextUpcoming?.workoutNumber || 1,
-              weightKg: athleteWeight,
-            },
-            userState: shouldPushUserState ? compactState : undefined,
+        const CHUNK_SIZE = 3;
+        const workoutChunks: OutboundWorkoutDiff[][] = [];
+        for (let i = 0; i < workoutsToSync.length; i += CHUNK_SIZE) {
+          workoutChunks.push(workoutsToSync.slice(i, i + CHUNK_SIZE));
+        }
+        if (workoutChunks.length === 0) {
+          workoutChunks.push([]);
+        }
+
+        const profilePayload = {
+          firstName: effectiveFirstName,
+          username: effectiveUsername,
+          gender: settingsState.gender || "male",
+          age: settingsState.userAge || 28,
+          currentMicrocycle: nextUpcoming?.microcycle || 1,
+          currentWorkout: nextUpcoming?.workoutNumber || 1,
+          weightKg: athleteWeight,
+        };
+
+        for (let idx = 0; idx < workoutChunks.length; idx++) {
+          const isLastChunk = idx === workoutChunks.length - 1;
+          const chunkWorkouts = workoutChunks[idx];
+          const pushRes = await callTelegramServerless<ReconcilePullResponse>(
+            "reconcileAthleteState",
+            {
+              action: "push_reconcile",
+              workoutsToSync: chunkWorkouts,
+              measurementsToSync: idx === 0 ? measurementsToSync : [],
+              profile: idx === 0 ? profilePayload : undefined,
+              userState: isLastChunk && shouldPushUserState ? compactState : undefined,
+            }
+          );
+
+          reconciledWorkouts += Number(pushRes?.syncedWorkoutsCount ?? chunkWorkouts.length);
+          if (idx === 0) {
+            reconciledMeasurements = Number(
+              pushRes?.syncedMeasurementsCount ?? measurementsToSync.length
+            );
           }
-        );
 
-        reconciledWorkouts = Number(pushRes?.syncedWorkoutsCount ?? workoutsToSync.length);
-        reconciledMeasurements = Number(
-          pushRes?.syncedMeasurementsCount ?? measurementsToSync.length
-        );
-
-        for (const item of cacheUpdates) {
-          markWorkoutSynced(item.key, item.sig);
+          for (const w of chunkWorkouts) {
+            const matchedCache = cacheUpdates.find(
+              (c) => c.key === buildWorkoutSyncCacheKey(tgUser?.id || settingsState.linkedTelegramUser?.id, w.microcycle, w.workoutNumber)
+            );
+            if (matchedCache) {
+              markWorkoutSynced(matchedCache.key, matchedCache.sig);
+            }
+          }
         }
 
         void saveToTelegramCloud(compactState);

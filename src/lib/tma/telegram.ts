@@ -266,11 +266,21 @@ export async function rawServerlessCall<T = Record<string, unknown>>(
             const shape: RawServerlessErrShape =
               typeof err === "object" && err !== null ? (err as RawServerlessErrShape) : {};
             const errType = String(shape.type || "");
-            const errMsg = String(shape.message || shape.description || err || "Endpoint error");
+            const rawMsg = String(shape.message || shape.description || err || "Endpoint error");
+            const host = typeof window !== "undefined" ? window.location.host : "";
+            const isWrongOrigin =
+              Boolean(host) &&
+              !host.endsWith(".tgcloud.ai") &&
+              !host.startsWith("localhost") &&
+              !host.startsWith("127.0.0.1");
+            const errMsg =
+              isWrongOrigin && /Unexpected response|404|405/i.test(rawMsg)
+                ? `Неверный домен (${host}). Откройте через кнопку в боте (app8814128552.tgcloud.ai). [${rawMsg}]`
+                : `${rawMsg}${host && !host.endsWith(".tgcloud.ai") ? ` [${host}]` : ""}`;
             const isAuth =
               shape.code === 401 ||
               errType === "UNAUTHORIZED" ||
-              /401|unauthorized/i.test(errMsg);
+              /401|unauthorized/i.test(rawMsg);
 
             reject(
               new ServerlessTransportError(errMsg, {
