@@ -6,7 +6,11 @@ import {
   getTelegramUser,
   ensureTelegramSdkReady,
 } from "@/lib/tma/telegram";
-import { initCloudSync } from "@/lib/tma/cloudStorage";
+import {
+  initCloudSync,
+  restoreChunkedTransferFromTelegramCloud,
+  saveChunkedTransferToTelegramCloud,
+} from "@/lib/tma/cloudStorage";
 import { reconcileAthleteData, useSyncStatusStore } from "@/lib/tma/reconcile";
 import { installGlobalErrorHandlers } from "@/lib/errors/errorService";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
@@ -50,8 +54,16 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        // 3. Initialize CloudSync listeners & run full Athlete <-> Coach reconciliation
+        // 3. Initialize CloudSync listeners & cross-domain CloudStorage transfer
         initCloudSync();
+        const host = window.location.hostname;
+        const isTgCloudOrigin =
+          host.endsWith(".tgcloud.ai") || host === "localhost" || host === "127.0.0.1";
+        if (isTgCloudOrigin) {
+          await restoreChunkedTransferFromTelegramCloud().catch(() => {});
+        } else {
+          await saveChunkedTransferToTelegramCloud().catch(() => {});
+        }
         const res = await reconcileAthleteData({ trigger: "boot" });
         if (
           !cancelled &&

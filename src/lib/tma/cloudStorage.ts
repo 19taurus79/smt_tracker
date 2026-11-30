@@ -468,3 +468,150 @@ export function initCloudSync(): void {
   useSettingsStore.subscribe(triggerAutoPush);
   usePrepStore.subscribe(triggerAutoPush);
 }
+
+const TRANSFER_META_KEY = "smt_tr_meta";
+const TRANSFER_CHUNK_PREFIX = "smt_tr_";
+const CHUNK_CHAR_SIZE = 3400;
+
+function cloudSet(
+  cloud: TelegramCloudStorageApi,
+  key: string,
+  value: string
+): Promise<boolean> {
+  return withTimeout(
+    new Promise<boolean>((resolve) => {
+      try {
+        cloud.setItem(key, value, (error, success) => {
+          resolve(!error && Boolean(success));
+        });
+      } catch {
+        resolve(false);
+      }
+    }),
+    2500,
+    false
+  );
+}
+
+function cloudGetItems(
+  cloud: TelegramCloudStorageApi,
+  keys: string[]
+): Promise<Record<string, string>> {
+  return withTimeout(
+    new Promise<Record<string, string>>((resolve) => {
+      try {
+        cloud.getItems(keys, (error, values) => {
+          resolve(!error && values ? values : {});
+        });
+      } catch {
+        resolve({});
+      }
+    }),
+    2500,
+    {}
+  );
+}
+
+function cloudRemove(cloud: TelegramCloudStorageApi, key: string): Promise<boolean> {
+  return withTimeout(
+    new Promise<boolean>((resolve) => {
+      try {
+        cloud.removeItem(key, (error, success) => {
+          resolve(!error && Boolean(success));
+        });
+      } catch {
+        resolve(false);
+      }
+    }),
+    1500,
+    false
+  );
+}
+
+export async function saveChunkedTransferToTelegramCloud(): Promise<{
+  ok: boolean;
+  workoutsCount: number;
+  chunks: number;
+}> {
+  const cloud = getCloudInstance();
+  const payload = buildCompactPayload();
+  const workoutsCount = payload.completed.length;
+  if (!cloud || workoutsCount === 0) {
+    return { ok: false, workoutsCount, chunks: 0 };
+  }
+
+  const raw = JSON.stringify(payload);
+  const chunks: string[] = [];
+  for (let i = 0; i < raw.length; i += CHUNK_CHAR_SIZE) {
+    chunks.push(raw.slice(i, i + CHUNK_CHAR_SIZE));
+  }
+
+  for (let i = 0; i < chunks.length; i++) {
+    const saved = await cloudSet(cloud, `${TRANSFER_CHUNK_PREFIX}${i}`, chunks[i]);
+    if (!saved) {
+      return { ok: false, workoutsCount, chunks: i };
+    }
+  }
+
+  const metaSaved = await cloudSet(
+    cloud,
+    TRANSFER_META_KEY,
+    JSON.stringify({
+      count: chunks.length,
+      workoutsCount,
+      ts: Date.now(),
+      host: typeof window !== "undefined" ? window.location.host : "",
+    })
+  );
+
+  return { ok: metaSaved, workoutsCount, chunks: chunks.length };
+}
+
+export async function restoreChunkedTransferFromTelegramCloud(): Promise<{
+  restored: boolean;
+  workoutsCount: number;
+}> {
+  const cloud = getCloudInstance();
+  if (!cloud) return { restored: false, workoutsCount: 0 };
+
+  const metaWrap = await cloudGetItems(cloud, [TRANSFER_META_KEY]);
+  const metaRaw = metaWrap[TRANSFER_META_KEY];
+  if (!metaRaw) return { restored: false, workoutsCount: 0 };
+
+  let meta: { count?: number; workoutsCount?: number } | null = null;
+  try {
+    meta = JSON.parse(metaRaw) as { count?: number; workoutsCount?: number };
+  } catch {
+    return { restored: false, workoutsCount: 0 };
+  }
+
+  const count = Number(meta?.count || 0);
+  if (!Number.isFinite(count) || count <= 0 || count > 100) {
+    return { restored: false, workoutsCount: 0 };
+  }
+
+  const chunkKeys = Array.from({ length: count }, (_, i) => `${TRANSFER_CHUNK_PREFIX}${i}`);
+  const items = await cloudGetItems(cloud, chunkKeys);
+  const joined = chunkKeys.map((k) => items[k] || "").join("");
+  if (!joined) return { restored: false, workoutsCount: 0 };
+
+  try {
+    const parsed = JSON.parse(joined) as CompactSyncPayload;
+    const localCount = useWorkoutStore
+      .getState()
+      .workouts.filter((w) => w.status === "completed").length;
+
+    if (Array.isArray(parsed?.completed) && parsed.completed.length >= localCount) {
+      applyCompactPayload(parsed);
+      await Promise.all([
+        cloudRemove(cloud, TRANSFER_META_KEY),
+        ...chunkKeys.map((k) => cloudRemove(cloud, k)),
+      ]);
+      return { restored: true, workoutsCount: parsed.completed.length };
+    }
+  } catch {
+    return { restored: false, workoutsCount: 0 };
+  }
+
+  return { restored: false, workoutsCount: 0 };
+}

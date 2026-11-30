@@ -10,7 +10,10 @@ import {
   Cloud,
 } from "lucide-react";
 import { useSyncStatusStore } from "@/lib/tma/reconcile";
-import { syncAllStoresWithCloud } from "@/lib/tma/cloudStorage";
+import {
+  syncAllStoresWithCloud,
+  saveChunkedTransferToTelegramCloud,
+} from "@/lib/tma/cloudStorage";
 import { triggerHaptic } from "@/lib/tma/telegram";
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
 import { useTranslation } from "@/lib/i18n";
@@ -127,6 +130,36 @@ export function SyncBannerCard() {
 
   const hasDiagnosticError = status === "error" || status === "auth_required";
   const hostInfo = typeof window !== "undefined" ? window.location.host : "";
+  const isWrongOrigin =
+    Boolean(hostInfo) &&
+    !hostInfo.endsWith(".tgcloud.ai") &&
+    !hostInfo.startsWith("localhost") &&
+    !hostInfo.startsWith("127.0.0.1");
+
+  const handleTransferAndOpenBot = async () => {
+    triggerHaptic("medium");
+    setIsManualSyncing(true);
+    try {
+      const saved = await saveChunkedTransferToTelegramCloud();
+      if (saved.ok) {
+        setManualFeedback(
+          `✅ ${saved.workoutsCount} трен. збережено у хмару Telegram! Відкриваємо бот...`
+        );
+      } else {
+        setManualFeedback("Відкрийте бот @athletic_smt_bot і запустіть трекер.");
+      }
+      const tgWebApp = window.Telegram?.WebApp as
+        | (NonNullable<Window["Telegram"]>["WebApp"] & { openTelegramLink?: (url: string) => void })
+        | undefined;
+      if (tgWebApp?.openTelegramLink) {
+        tgWebApp.openTelegramLink(botUrl);
+      } else {
+        window.open(botUrl, "_blank");
+      }
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
 
   return (
     <div
@@ -158,17 +191,25 @@ export function SyncBannerCard() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {status === "auth_required" && (
-            <a
-              href={botUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="h-8 px-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+          {(status === "auth_required" || isWrongOrigin) && (
+            <button
+              type="button"
+              onClick={handleTransferAndOpenBot}
+              disabled={busy}
+              className="h-8 px-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
             >
-              <span>{language === "en" ? "Open Bot" : "У бот"}</span>
+              <span>
+                {isWrongOrigin
+                  ? language === "en"
+                    ? "Move to Bot"
+                    : "Перенести в бот"
+                  : language === "en"
+                  ? "Open Bot"
+                  : "У бот"}
+              </span>
               <ExternalLink className="h-3 w-3" />
-            </a>
+            </button>
           )}
 
           <button
