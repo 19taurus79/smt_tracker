@@ -213,6 +213,8 @@ export default function SettingsPage() {
   const [transferCodeModalOpen, setTransferCodeModalOpen] = useState(false);
   const [transferCodeText, setTransferCodeText] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
+  const [exportCodeModalOpen, setExportCodeModalOpen] = useState(false);
+  const [exportCodeText, setExportCodeText] = useState("");
 
   const handleCopyTransferCode = () => {
     try {
@@ -225,6 +227,7 @@ export default function SettingsPage() {
       };
       const jsonStr = JSON.stringify(backupData);
       const b64 = btoa(unescape(encodeURIComponent(jsonStr)));
+      setExportCodeText(b64);
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(b64).then(() => {
           setCopiedCode(true);
@@ -236,20 +239,10 @@ export default function SettingsPage() {
           );
           triggerHaptic("success");
         }).catch(() => {
-          prompt(
-            language === "uk"
-              ? "Скопіюйте цей код перенесення:"
-              : "Скопируйте этот код переноса:",
-            b64
-          );
+          setExportCodeModalOpen(true);
         });
       } else {
-        prompt(
-          language === "uk"
-            ? "Скопіюйте цей код перенесення:"
-            : "Скопируйте этот код переноса:",
-          b64
-        );
+        setExportCodeModalOpen(true);
       }
     } catch {
       showToast(t.common.error);
@@ -1374,6 +1367,44 @@ export default function SettingsPage() {
               <span>{language === "uk" ? "Застосувати" : "Применить"}</span>
             </Button>
           </div>
+      </Dialog>
+
+      {/* Export Transfer Code Fallback Modal (when clipboard API is blocked in WebView) */}
+      <Dialog open={exportCodeModalOpen} onOpenChange={setExportCodeModalOpen} className="max-w-md p-4 sm:p-5">
+        <DialogHeader className="shrink-0 mb-2">
+          <DialogTitle
+            onClose={() => setExportCodeModalOpen(false)}
+            className="text-base font-bold text-white flex items-center gap-2"
+          >
+            <Copy className="h-5 w-5 text-cyan-400" />
+            <span>{language === "uk" ? "Ваш код перенесення" : "Ваш код переноса"}</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs text-slate-400 leading-relaxed mt-1">
+            {language === "uk"
+              ? "Виділіть весь текст нижче та скопіюйте його вручну, потім вставте у новому трекері."
+              : "Выделите весь текст ниже и скопируйте его вручную, затем вставьте в новом трекере."}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="my-1">
+          <textarea
+            readOnly
+            rows={5}
+            value={exportCodeText}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full rounded-xl border border-white/15 bg-slate-950 p-3 text-[11px] text-emerald-300 font-mono break-all focus:outline-none"
+          />
+        </div>
+        <div className="flex gap-2 pt-2.5 border-t border-white/10 shrink-0">
+          <Button
+            type="button"
+            variant="accent"
+            size="sm"
+            onClick={() => setExportCodeModalOpen(false)}
+            className="flex-1 text-xs"
+          >
+            <span>OK</span>
+          </Button>
+        </div>
       </Dialog>
 
       {/* Help Modal */}

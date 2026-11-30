@@ -528,16 +528,24 @@ function cloudRemove(cloud: TelegramCloudStorageApi, key: string): Promise<boole
   );
 }
 
-export async function saveChunkedTransferToTelegramCloud(): Promise<{
+export async function saveChunkedTransferToTelegramCloud(
+  trigger = "auto"
+): Promise<{
   ok: boolean;
   workoutsCount: number;
   chunks: number;
+  reason?: string;
+  host?: string;
 }> {
+  const host = typeof window !== "undefined" ? window.location.host : "";
   const cloud = getCloudInstance();
   const payload = buildCompactPayload();
   const workoutsCount = payload.completed.length;
-  if (!cloud || workoutsCount === 0) {
-    return { ok: false, workoutsCount, chunks: 0 };
+  if (!cloud) {
+    return { ok: false, workoutsCount, chunks: 0, reason: "cloud_storage_unavailable", host };
+  }
+  if (workoutsCount === 0) {
+    return { ok: false, workoutsCount, chunks: 0, reason: "no_completed_workouts", host };
   }
 
   const raw = JSON.stringify(payload);
@@ -549,7 +557,7 @@ export async function saveChunkedTransferToTelegramCloud(): Promise<{
   for (let i = 0; i < chunks.length; i++) {
     const saved = await cloudSet(cloud, `${TRANSFER_CHUNK_PREFIX}${i}`, chunks[i]);
     if (!saved) {
-      return { ok: false, workoutsCount, chunks: i };
+      return { ok: false, workoutsCount, chunks: i, reason: `chunk_${i}_write_failed`, host };
     }
   }
 
@@ -560,58 +568,115 @@ export async function saveChunkedTransferToTelegramCloud(): Promise<{
       count: chunks.length,
       workoutsCount,
       ts: Date.now(),
-      host: typeof window !== "undefined" ? window.location.host : "",
+      host,
+      trigger,
     })
   );
 
-  return { ok: metaSaved, workoutsCount, chunks: chunks.length };
+  return {
+    ok: metaSaved,
+    workoutsCount,
+    chunks: chunks.length,
+    reason: metaSaved ? undefined : "meta_write_failed",
+    host,
+  };
 }
 
 export async function restoreChunkedTransferFromTelegramCloud(): Promise<{
   restored: boolean;
   workoutsCount: number;
+  localCount: number;
+  sourceHost?: string;
+  trigger?: string;
+  reason?: string;
 }> {
+  const localCount = useWorkoutStore
+    .getState()
+    .workouts.filter((w) => w.status === "completed").length;
   const cloud = getCloudInstance();
-  if (!cloud) return { restored: false, workoutsCount: 0 };
+  if (!cloud) {
+    return { restored: false, workoutsCount: 0, localCount, reason: "cloud_storage_unavailable" };
+  }
 
   const metaWrap = await cloudGetItems(cloud, [TRANSFER_META_KEY]);
   const metaRaw = metaWrap[TRANSFER_META_KEY];
-  if (!metaRaw) return { restored: false, workoutsCount: 0 };
+  if (!metaRaw) {
+    return { restored: false, workoutsCount: 0, localCount, reason: "no_meta" };
+  }
 
-  let meta: { count?: number; workoutsCount?: number } | null = null;
+  let meta: { count?: number; workoutsCount?: number; host?: string; trigger?: string } | null = null;
   try {
-    meta = JSON.parse(metaRaw) as { count?: number; workoutsCount?: number };
+    meta = JSON.parse(metaRaw) as {
+      count?: number;
+      workoutsCount?: number;
+      host?: string;
+      trigger?: string;
+    };
   } catch {
-    return { restored: false, workoutsCount: 0 };
+    return { restored: false, workoutsCount: 0, localCount, reason: "meta_parse_error" };
   }
 
   const count = Number(meta?.count || 0);
   if (!Number.isFinite(count) || count <= 0 || count > 100) {
-    return { restored: false, workoutsCount: 0 };
+    return {
+      restored: false,
+      workoutsCount: 0,
+      localCount,
+      sourceHost: meta?.host,
+      trigger: meta?.trigger,
+      reason: "invalid_chunk_count",
+    };
   }
 
   const chunkKeys = Array.from({ length: count }, (_, i) => `${TRANSFER_CHUNK_PREFIX}${i}`);
   const items = await cloudGetItems(cloud, chunkKeys);
   const joined = chunkKeys.map((k) => items[k] || "").join("");
-  if (!joined) return { restored: false, workoutsCount: 0 };
+  if (!joined) {
+    return {
+      restored: false,
+      workoutsCount: Number(meta?.workoutsCount || 0),
+      localCount,
+      sourceHost: meta?.host,
+      trigger: meta?.trigger,
+      reason: "missing_chunks",
+    };
+  }
 
   try {
     const parsed = JSON.parse(joined) as CompactSyncPayload;
-    const localCount = useWorkoutStore
-      .getState()
-      .workouts.filter((w) => w.status === "completed").length;
+    const cloudCount = Array.isArray(parsed?.completed) ? parsed.completed.length : 0;
 
-    if (Array.isArray(parsed?.completed) && parsed.completed.length >= localCount) {
+    if (cloudCount >= localCount && cloudCount > 0) {
       applyCompactPayload(parsed);
       await Promise.all([
         cloudRemove(cloud, TRANSFER_META_KEY),
         ...chunkKeys.map((k) => cloudRemove(cloud, k)),
       ]);
-      return { restored: true, workoutsCount: parsed.completed.length };
+      return {
+        restored: true,
+        workoutsCount: cloudCount,
+        localCount,
+        sourceHost: meta?.host,
+        trigger: meta?.trigger,
+      };
     }
-  } catch {
-    return { restored: false, workoutsCount: 0 };
-  }
 
-  return { restored: false, workoutsCount: 0 };
+    return {
+      restored: false,
+      workoutsCount: cloudCount,
+      localCount,
+      sourceHost: meta?.host,
+      trigger: meta?.trigger,
+      reason: "local_has_more_workouts",
+    };
+  } catch {
+    return {
+      restored: false,
+      workoutsCount: Number(meta?.workoutsCount || 0),
+      localCount,
+      sourceHost: meta?.host,
+      trigger: meta?.trigger,
+      reason: "payload_parse_error",
+    };
+  }
 }

@@ -215,6 +215,11 @@ let lastCompletedRunAt = 0;
 export async function reconcileAthleteData(options?: {
   force?: boolean;
   trigger?: string;
+  transferMeta?: {
+    workoutsCount: number;
+    sourceHost?: string;
+    trigger?: string;
+  };
 }): Promise<ReconcileResult> {
   if (typeof window === "undefined") {
     return {
@@ -527,6 +532,7 @@ export async function reconcileAthleteData(options?: {
               measurementsToSync: idx === 0 ? measurementsToSync : [],
               profile: idx === 0 ? profilePayload : undefined,
               userState: isLastChunk && shouldPushUserState ? compactState : undefined,
+              transferMeta: isLastChunk ? options?.transferMeta : undefined,
             }
           );
 

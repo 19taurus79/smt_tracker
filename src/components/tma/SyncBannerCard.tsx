@@ -27,6 +27,10 @@ export function SyncBannerCard() {
     useSyncStatusStore();
   const { workouts } = useWorkoutStore();
   const [manualFeedback, setManualFeedback] = useState<string | null>(null);
+  const [transferLog, setTransferLog] = useState<{
+    state: "saving" | "saved" | "error";
+    text: string;
+  } | null>(null);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
 
   const completedCount = workouts.filter((w) => w.status === "completed").length;
@@ -139,23 +143,37 @@ export function SyncBannerCard() {
   const handleTransferAndOpenBot = async () => {
     triggerHaptic("medium");
     setIsManualSyncing(true);
+    setTransferLog({
+      state: "saving",
+      text: `⏳ Зберігаємо ${completedCount} трен. у Telegram Cloud...`,
+    });
     try {
-      const saved = await saveChunkedTransferToTelegramCloud();
+      const saved = await saveChunkedTransferToTelegramCloud("manual_button");
       if (saved.ok) {
-        setManualFeedback(
-          `✅ ${saved.workoutsCount} трен. збережено у хмару Telegram! Відкриваємо бот...`
-        );
+        const msg = `✅ Збережено у хмару Telegram: ${saved.workoutsCount} трен. (${saved.chunks} част.). Тепер закрийте вікно (×) і відкрийте /app у боті!`;
+        setManualFeedback(msg);
+        setTransferLog({ state: "saved", text: msg });
+        triggerHaptic("success");
       } else {
-        setManualFeedback("Відкрийте бот @athletic_smt_bot і запустіть трекер.");
+        const msg = `⚠️ Не вдалося записати в CloudStorage (${saved.reason || "unknown"}). Використайте «Опції → Експорт файлу (.json)» або «Скопіювати код перенесення».`;
+        setManualFeedback(msg);
+        setTransferLog({ state: "error", text: msg });
+        triggerHaptic("warning");
       }
       const tgWebApp = window.Telegram?.WebApp as
         | (NonNullable<Window["Telegram"]>["WebApp"] & { openTelegramLink?: (url: string) => void })
         | undefined;
-      if (tgWebApp?.openTelegramLink) {
-        tgWebApp.openTelegramLink(botUrl);
-      } else {
-        window.open(botUrl, "_blank");
+      if (saved.ok) {
+        if (tgWebApp?.openTelegramLink) {
+          tgWebApp.openTelegramLink(botUrl);
+        } else {
+          window.open(botUrl, "_blank");
+        }
       }
+    } catch (err: unknown) {
+      const msg = `❌ Помилка перенесення: ${err instanceof Error ? err.message : "unknown"}`;
+      setTransferLog({ state: "error", text: msg });
+      setManualFeedback(msg);
     } finally {
       setIsManualSyncing(false);
     }
@@ -229,6 +247,20 @@ export function SyncBannerCard() {
           </button>
         </div>
       </div>
+
+      {transferLog && (
+        <div
+          className={`rounded-xl border px-2.5 py-2 text-[11px] leading-snug break-words ${
+            transferLog.state === "saved"
+              ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-200"
+              : transferLog.state === "error"
+              ? "border-rose-500/40 bg-rose-950/40 text-rose-200"
+              : "border-cyan-500/30 bg-cyan-950/30 text-cyan-200"
+          }`}
+        >
+          {transferLog.text}
+        </div>
+      )}
     </div>
   );
 }

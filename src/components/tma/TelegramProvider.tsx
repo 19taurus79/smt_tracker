@@ -12,7 +12,7 @@ import {
   saveChunkedTransferToTelegramCloud,
 } from "@/lib/tma/cloudStorage";
 import { reconcileAthleteData, useSyncStatusStore } from "@/lib/tma/reconcile";
-import { installGlobalErrorHandlers } from "@/lib/errors/errorService";
+import { installGlobalErrorHandlers, reportError } from "@/lib/errors/errorService";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { isCoachAccount, MASTER_COACH_USERNAME } from "@/lib/auth/roles";
 
@@ -59,12 +59,35 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
         const host = window.location.hostname;
         const isTgCloudOrigin =
           host.endsWith(".tgcloud.ai") || host === "localhost" || host === "127.0.0.1";
+        let transferMeta:
+          | { workoutsCount: number; sourceHost?: string; trigger?: string }
+          | undefined;
         if (isTgCloudOrigin) {
-          await restoreChunkedTransferFromTelegramCloud().catch(() => {});
+          const transferRes = await restoreChunkedTransferFromTelegramCloud().catch(() => null);
+          if (transferRes?.restored) {
+            transferMeta = {
+              workoutsCount: transferRes.workoutsCount,
+              sourceHost: transferRes.sourceHost,
+              trigger: transferRes.trigger,
+            };
+          } else if (transferRes?.reason && transferRes.reason !== "no_meta") {
+            void reportError({
+              source: "client_sync",
+              severity: "warn",
+              code: "CLOUD_TRANSFER_DIAG",
+              message: `CloudStorage transfer not applied: ${transferRes.reason} (cloud=${transferRes.workoutsCount}, local=${transferRes.localCount}, from=${transferRes.sourceHost || "?"})`,
+              context: transferRes,
+              forceNotify: true,
+            });
+          }
         } else {
-          await saveChunkedTransferToTelegramCloud().catch(() => {});
+          await saveChunkedTransferToTelegramCloud("auto").catch(() => {});
         }
-        const res = await reconcileAthleteData({ trigger: "boot" });
+        const res = await reconcileAthleteData({
+          force: Boolean(transferMeta),
+          trigger: transferMeta ? "cloud_transfer" : "boot",
+          transferMeta,
+        });
         if (
           !cancelled &&
           !res.ok &&

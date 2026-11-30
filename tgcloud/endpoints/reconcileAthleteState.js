@@ -138,6 +138,7 @@ export default withErrorGuard(
       profile = null,
       userState = null,
       markRecommendationAppliedIds = [],
+      transferMeta = null,
     } = input || {};
 
     // Ensure any coach-added synthetic record matches & upgrades to real Telegram ID
@@ -287,8 +288,8 @@ export default withErrorGuard(
         }
       }
 
-      // 6. Notify Coach ONCE with concise summary if missing/differing workouts were recovered from device
-      if (syncedWorkouts.length > 0 && !isCoachUser(user)) {
+      // 6. Notify Coach ONCE with concise summary if missing/differing workouts were recovered or cross-domain transfer happened
+      if ((syncedWorkouts.length > 0 || transferMeta) && !isCoachUser(user)) {
         try {
           const uname = (profile?.username || user.username || '').replace(/^@/, '');
           const label = uname ? `@${escapeHtml(uname)}` : escapeHtml(profile?.firstName || user.first_name || 'Атлет');
@@ -300,10 +301,15 @@ export default withErrorGuard(
           await api.sendMessage({
             chat_id: COACH_CHAT_ID_NUM,
             text: [
-              `🔄 <b>АВТО-СИНХРОНІЗАЦІЯ ДАНИХ АТЛЕТА</b>`,
+              transferMeta
+                ? `📲 <b>ПЕРЕНОС ДАНИХ У БОТ (CloudStorage)</b>`
+                : `🔄 <b>АВТО-СИНХРОНІЗАЦІЯ ДАНИХ АТЛЕТА</b>`,
               ``,
               `👤 <b>Атлет:</b> ${label}`,
-              `📦 <b>Оновлено/відновлено тренувань у БД:</b> ${syncedWorkouts.length} (${summaryNums}${extra})`,
+              transferMeta
+                ? `🌐 <b>З домену:</b> <code>${escapeHtml(transferMeta.sourceHost || 'vercel')}</code> (${escapeHtml(transferMeta.trigger || 'auto')}, у хмарі: ${Number(transferMeta.workoutsCount || 0)})`
+                : '',
+              `📦 <b>Оновлено/відновлено тренувань у БД:</b> ${syncedWorkouts.length}${syncedWorkouts.length > 0 ? ` (${summaryNums}${extra})` : ''}`,
               syncedMeasurements.length > 0
                 ? `📏 <b>Синхронізовано замірів:</b> ${syncedMeasurements.length}`
                 : '',
