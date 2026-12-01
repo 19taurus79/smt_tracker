@@ -17,6 +17,7 @@ import {
   calculateWorkoutTonnage,
   calculateWorkoutPower,
   roundToWeightStep,
+  getMicrocycleParams,
 } from "../smt/calculator";
 import { getDemoProgram } from "../mock/demoData";
 import { soundPlayer } from "../audio/sound";
@@ -1041,10 +1042,48 @@ export const useWorkoutStore = create<WorkoutState>()(
           state.workoutElapsedSeconds = (state.workoutAccumulatedSeconds || 0) + delta;
         }
 
+        // Обновляем категорию жима узким хватом на accessory (15/12/9/6 повт) для сохранённых профилей
+        if (Array.isArray(state.exercises)) {
+          state.exercises = state.exercises.map((ex) =>
+            ex.id === "close_grip_bench" && ex.category !== "accessory"
+              ? { ...ex, category: "accessory", startingPercentage: 0.30 }
+              : ex
+          );
+        }
+
         // Авто-восстановление старых завершенных тренировок при наличии точных меток startedAt и completedAt
         if (Array.isArray(state.workouts)) {
           let hasRepairs = false;
           const repaired = state.workouts.map((w) => {
+            if (w.status !== "completed" && !w.coachRecommendationId) {
+              const expectedAccessoryReps = getMicrocycleParams(w.microcycle).accessory.reps;
+              let touchedWorkout = false;
+              const nextSupersets = w.supersets.map((ss) => ({
+                ...ss,
+                exercises: ss.exercises.map((ex) => {
+                  if (ex.exerciseId === "close_grip_bench") {
+                    const needsRepsFix = ex.sets.some((s) => s.targetReps !== expectedAccessoryReps);
+                    if (ex.category !== "accessory" || needsRepsFix) {
+                      touchedWorkout = true;
+                      return {
+                        ...ex,
+                        category: "accessory" as const,
+                        sets: ex.sets.map((s) => ({
+                          ...s,
+                          targetReps: expectedAccessoryReps,
+                        })),
+                      };
+                    }
+                  }
+                  return ex;
+                }),
+              }));
+              if (touchedWorkout) {
+                hasRepairs = true;
+                return { ...w, supersets: nextSupersets };
+              }
+            }
+
             if (w.status === "completed" && w.startedAt && w.completedAt) {
               const wallClockSec = Math.round(
                 (new Date(w.completedAt).getTime() - new Date(w.startedAt).getTime()) / 1000
