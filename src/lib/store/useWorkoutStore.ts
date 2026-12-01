@@ -18,6 +18,8 @@ import {
   calculateWorkoutPower,
   roundToWeightStep,
   getMicrocycleParams,
+  resolveCanonicalExerciseKey,
+  computeCarryForwardWeight,
 } from "../smt/calculator";
 import { getDemoProgram } from "../mock/demoData";
 import { soundPlayer } from "../audio/sound";
@@ -152,6 +154,92 @@ interface WorkoutState {
       }>;
     }>
   ) => void;
+}
+
+/**
+ * Переносит фактические веса завершенной тренировки на последующие предстоящие тренировки:
+ * - внутри того же микроцикла сохраняются фактические веса подходов;
+ * - при переходе в следующий микроцикл добавляется +2.5 кг за каждый микроцикл;
+ * - тренировки с уже назначенным планом тренера (coachRecommendationId) не перезаписываются.
+ */
+export function propagateWeightsFromCompletedWorkout(
+  workouts: WorkoutSession[],
+  completedWorkout: WorkoutSession,
+  microcycleStep: number = 2.5
+): WorkoutSession[] {
+  const sourceByEx = new Map<
+    string,
+    { perSetWeights: number[]; fallbackWeight: number }
+  >();
+
+  for (const ss of completedWorkout.supersets) {
+    for (const ex of ss.exercises) {
+      const doneSets = ex.sets.filter((s) => s.completed);
+      const perSetWeights = ex.sets.map(
+        (s) => Number(s.actualWeight ?? s.targetWeight) || 0
+      );
+      const fallbackWeight =
+        Number(
+          doneSets[0]?.actualWeight ??
+            doneSets[0]?.targetWeight ??
+            ex.sets[0]?.actualWeight ??
+            ex.sets[0]?.targetWeight
+        ) || 0;
+
+      const entry = { perSetWeights, fallbackWeight };
+      sourceByEx.set(ex.exerciseId, entry);
+      sourceByEx.set(resolveCanonicalExerciseKey(ex.exerciseId || ex.name), entry);
+    }
+  }
+
+  if (sourceByEx.size === 0) return workouts;
+
+  return workouts.map((w) => {
+    if (
+      w.workoutNumber <= completedWorkout.workoutNumber ||
+      w.status !== "upcoming" ||
+      w.coachRecommendationId
+    ) {
+      return w;
+    }
+
+    let workoutChanged = false;
+    const nextSupersets = w.supersets.map((ss) => ({
+      ...ss,
+      exercises: ss.exercises.map((ex) => {
+        const source =
+          sourceByEx.get(ex.exerciseId) ??
+          sourceByEx.get(resolveCanonicalExerciseKey(ex.exerciseId || ex.name));
+
+        if (!source || source.fallbackWeight <= 0) return ex;
+
+        let exChanged = false;
+        const nextSets = ex.sets.map((s, idx) => {
+          const baseWeight = source.perSetWeights[idx] || source.fallbackWeight;
+          if (baseWeight <= 0) return s;
+
+          const nextTargetWeight = computeCarryForwardWeight(
+            baseWeight,
+            completedWorkout.microcycle,
+            w.microcycle,
+            microcycleStep
+          );
+
+          if (nextTargetWeight !== s.targetWeight) {
+            exChanged = true;
+            return { ...s, targetWeight: nextTargetWeight };
+          }
+          return s;
+        });
+
+        if (!exChanged) return ex;
+        workoutChanged = true;
+        return { ...ex, sets: nextSets };
+      }),
+    }));
+
+    return workoutChanged ? { ...w, supersets: nextSupersets } : w;
+  });
 }
 
 export const useWorkoutStore = create<WorkoutState>()(
@@ -737,10 +825,11 @@ export const useWorkoutStore = create<WorkoutState>()(
           }
         }
 
-        // Обновляем последующие тренировки
-        const updatedWorkouts = workouts.map((w) => {
+        // Обновляем завершенную тренировку и переносим фактические веса на последующие
+        let completedSnapshot: WorkoutSession = currentWorkout;
+        const markedWorkouts = workouts.map((w) => {
           if (w.id === workoutIdToFinish) {
-            return {
+            completedSnapshot = {
               ...w,
               status: "completed" as const,
               completedAt: w.completedAt || new Date().toISOString(),
@@ -749,11 +838,16 @@ export const useWorkoutStore = create<WorkoutState>()(
               powerKgPerMin: power,
               notes: notes || w.notes,
             };
+            return completedSnapshot;
           }
-
-          // Веса для последующих тренировок не изменяются автоматически — выбор веса полностью на усмотрение атлета
           return w;
         });
+
+        const updatedWorkouts = propagateWeightsFromCompletedWorkout(
+          markedWorkouts,
+          completedSnapshot,
+          2.5
+        );
 
         set({
           workouts: updatedWorkouts,
@@ -834,31 +928,14 @@ export const useWorkoutStore = create<WorkoutState>()(
         if (!Array.isArray(recs) || recs.length === 0) return [];
         const appliedIds: number[] = [];
 
-        const resolveCanonicalKey = (val: string) => {
-          const s = String(val || "").toLowerCase();
-          if (s.includes("close_grip") || s.includes("узким") || s.includes("вузьк") || s.includes("close")) {
-            return "close_grip_bench";
-          }
-          if (s.includes("bench") || s.includes("лежа")) return "bench_press";
-          if (s.includes("pull") || s.includes("подтягивания") || s.includes("підтягування") || s.includes("тяга")) {
-            return "pull_ups";
-          }
-          if (s.includes("bicep") || s.includes("бицепс") || s.includes("біцепс")) return "biceps_curl";
-          if (s.includes("squat") || s.includes("присед") || s.includes("присідан")) return "squat";
-          if (s.includes("ohp") || s.includes("армей") || s.includes("армій") || s.includes("стоя") || s.includes("shoulder")) {
-            return "ohp";
-          }
-          return s;
-        };
-
         const findMatchingExercise = (
           ex: { exerciseId: string; name: string },
           plan: CoachRecommendedExercise[]
         ) => {
           const exact = plan.find((p) => p.exerciseId === ex.exerciseId);
           if (exact) return exact;
-          const targetKey = resolveCanonicalKey(ex.exerciseId || ex.name);
-          return plan.find((p) => resolveCanonicalKey(p.exerciseId || p.name) === targetKey);
+          const targetKey = resolveCanonicalExerciseKey(ex.exerciseId || ex.name);
+          return plan.find((p) => resolveCanonicalExerciseKey(p.exerciseId || p.name) === targetKey);
         };
 
         set((state) => {
@@ -1025,7 +1102,15 @@ export const useWorkoutStore = create<WorkoutState>()(
               supersets: nextSupersets,
             };
           });
-          return { workouts: updated };
+          const latestCompleted = updated
+            .filter((w) => w.status === "completed")
+            .sort((a, b) => b.workoutNumber - a.workoutNumber)[0];
+
+          return {
+            workouts: latestCompleted
+              ? propagateWeightsFromCompletedWorkout(updated, latestCompleted, 2.5)
+              : updated,
+          };
         });
       },
     }),

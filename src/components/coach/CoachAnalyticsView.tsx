@@ -29,6 +29,7 @@ import {
   SlidersHorizontal,
   ChevronDown,
   Edit3,
+  Download,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -47,6 +48,16 @@ import {
 import { useCoachStore, TraineeProfile, TraineeWorkoutRecord } from "@/lib/store/useCoachStore";
 import { useTranslation } from "@/lib/i18n";
 import { EditTraineeModal } from "./EditTraineeModal";
+import { TeamPulseSection } from "./analytics/TeamPulseSection";
+import { AthleteStrengthDeepDive } from "./analytics/AthleteStrengthDeepDive";
+import {
+  buildTraineesCsv,
+  computeTeamBodyOverview,
+  computeTeamPeriodMetrics,
+  computeTraineeRetentionMetrics,
+  computeWeeklyActivityHeatmap,
+  generateCoachInsights,
+} from "@/lib/analytics/coachAnalytics";
 
 interface CoachAnalyticsViewProps {
   onOpenDetail: (trainee: TraineeProfile) => void;
@@ -62,6 +73,7 @@ export function CoachAnalyticsView({ onOpenDetail }: CoachAnalyticsViewProps) {
   const { language } = useTranslation();
 
   // Filters & State
+  const [analyticsTab, setAnalyticsTab] = useState<"pulse" | "strength" | "table">("pulse");
   const [timeRange, setTimeRange] = useState<TimeRange>("all");
   const [metric, setMetric] = useState<MetricType>("tonnage");
   const [chartView, setChartView] = useState<ChartView>("comparison");
@@ -319,6 +331,52 @@ export function CoachAnalyticsView({ onOpenDetail }: CoachAnalyticsViewProps) {
       }));
   }, [activeSelectedTrainee]);
 
+  // Senior Data Analytics datasets
+  const periodMetrics = useMemo(
+    () => computeTeamPeriodMetrics(trainees, timeRange, now),
+    [trainees, timeRange, now]
+  );
+
+  const retentionList = useMemo(
+    () => computeTraineeRetentionMetrics(trainees, now),
+    [trainees, now]
+  );
+
+  const insights = useMemo(
+    () => generateCoachInsights(retentionList),
+    [retentionList]
+  );
+
+  const bodyOverview = useMemo(
+    () => computeTeamBodyOverview(retentionList),
+    [retentionList]
+  );
+
+  const heatmapCells = useMemo(
+    () => computeWeeklyActivityHeatmap(trainees, 8, now),
+    [trainees, now]
+  );
+
+  const handleSelectTraineeForDeepDive = (traineeId: string) => {
+    setSelectedTraineeId(traineeId);
+    setAnalyticsTab("strength");
+  };
+
+  const handleExportCsv = () => {
+    const displayedIds = new Set(displayedTrainees.map((t) => t.id));
+    const rows = retentionList.filter((r) => displayedIds.has(r.id));
+    const csvContent = buildTraineesCsv(rows);
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", `smt-coach-analytics-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   // Top 3 Podium Athletes
   const topAthletes = useMemo(() => {
     return [...enrichedTrainees]
@@ -567,6 +625,31 @@ export function CoachAnalyticsView({ onOpenDetail }: CoachAnalyticsViewProps) {
         </div>
       </div>
 
+      {/* 1.5 SUB-TAB SWITCHER */}
+      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-slate-900/90 border border-white/10">
+        {[
+          { id: "pulse" as const, label: "Пульс команды и риски" },
+          { id: "strength" as const, label: "Силовая и замеры" },
+          { id: "table" as const, label: "Сравнение и таблица" },
+        ].map((tab) => {
+          const active = analyticsTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setAnalyticsTab(tab.id)}
+              className={`flex-1 min-w-[140px] py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                active
+                  ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
+                  : "text-slate-300 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* 2. ATTENTION STRIP: If any trainees require coach intervention */}
       {teamStats.attentionList.length > 0 && (
         <div className="p-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 backdrop-blur-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -603,6 +686,28 @@ export function CoachAnalyticsView({ onOpenDetail }: CoachAnalyticsViewProps) {
         </div>
       )}
 
+      {analyticsTab === "pulse" && (
+        <TeamPulseSection
+          periodMetrics={periodMetrics}
+          retentionList={retentionList}
+          insights={insights}
+          bodyOverview={bodyOverview}
+          heatmapCells={heatmapCells}
+          onSelectTraineeForDeepDive={handleSelectTraineeForDeepDive}
+        />
+      )}
+
+      {analyticsTab === "strength" && (
+        <AthleteStrengthDeepDive
+          trainees={trainees}
+          selectedTrainee={activeSelectedTrainee}
+          onSelectTrainee={(id) => setSelectedTraineeId(id)}
+          onOpenDetail={onOpenDetail}
+        />
+      )}
+
+      {analyticsTab === "table" && (
+        <>
       {/* 3. PRIMARY BENTO ANALYTICS GRID (Desktop 3 cols, Mobile stacked) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* MAIN CHART BENTO (2 Columns on Desktop) */}
@@ -1228,6 +1333,17 @@ export function CoachAnalyticsView({ onOpenDetail }: CoachAnalyticsViewProps) {
               <option value="needs_attention">Потребують уваги</option>
               <option value="new_lead">Нові ліди</option>
             </select>
+
+            {/* Export CSV */}
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="h-8 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-300 flex items-center gap-1.5 transition-colors"
+              title="Выгрузить сводную таблицу в CSV"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Экспорт CSV</span>
+            </button>
           </div>
         </div>
 
@@ -1420,6 +1536,8 @@ export function CoachAnalyticsView({ onOpenDetail }: CoachAnalyticsViewProps) {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       <EditTraineeModal
         trainee={traineeToEdit}

@@ -97,3 +97,40 @@ export function getMicrocycleParams(microcycle: 1 | 2 | 3 | 4) {
       };
   }
 }
+
+/**
+ * Нормализация идентификатора/названия упражнения к каноническому ключу СМТ-1
+ */
+export function resolveCanonicalExerciseKey(val: string): string {
+  const s = String(val || "").toLowerCase();
+  if (s.includes("close_grip") || s.includes("узким") || s.includes("вузьк") || s.includes("close")) {
+    return "close_grip_bench";
+  }
+  if (s.includes("bench") || s.includes("лежа")) return "bench_press";
+  if (s.includes("pull") || s.includes("подтягивания") || s.includes("підтягування") || s.includes("тяга")) {
+    return "pull_ups";
+  }
+  if (s.includes("bicep") || s.includes("бицепс") || s.includes("біцепс")) return "biceps_curl";
+  if (s.includes("squat") || s.includes("присед") || s.includes("присідан")) return "squat";
+  if (s.includes("ohp") || s.includes("армей") || s.includes("армій") || s.includes("стоя") || s.includes("shoulder")) {
+    return "ohp";
+  }
+  return s;
+}
+
+/**
+ * Расчет переносимого веса на следующую тренировку:
+ * - в рамках того же микроцикла сохраняется вес прошлой тренировки;
+ * - при переходе в новый микроцикл добавляется минимальное увеличение +2.5 кг за каждый микроцикл.
+ */
+export function computeCarryForwardWeight(
+  baseWeight: number,
+  sourceMicrocycle: number,
+  targetMicrocycle: number,
+  step: number = 2.5
+): number {
+  if (!Number.isFinite(baseWeight) || baseWeight <= 0) return 0;
+  const effectiveStep = Number.isFinite(step) && step > 0 ? step : 2.5;
+  const mkcDelta = Math.max(0, Number(targetMicrocycle) - Number(sourceMicrocycle));
+  return Math.round((baseWeight + mkcDelta * effectiveStep) * 10) / 10;
+}

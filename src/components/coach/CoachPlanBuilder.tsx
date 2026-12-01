@@ -24,28 +24,16 @@ import {
   WorkoutRecommendation,
 } from "@/types/smt";
 import { DEFAULT_EXERCISES } from "@/lib/smt/generator";
-import { getMicrocycleParams, roundToWeightStep } from "@/lib/smt/calculator";
+import {
+  getMicrocycleParams,
+  roundToWeightStep,
+  resolveCanonicalExerciseKey,
+  computeCarryForwardWeight,
+} from "@/lib/smt/calculator";
 import { callTelegramServerless } from "@/lib/tma/sync";
 
 interface CoachPlanBuilderProps {
   trainee: TraineeProfile;
-}
-
-function canonicalExKey(val: string): string {
-  const s = String(val || "").toLowerCase();
-  if (s.includes("close_grip") || s.includes("узким") || s.includes("вузьк") || s.includes("close")) {
-    return "close_grip_bench";
-  }
-  if (s.includes("bench") || s.includes("лежа")) return "bench_press";
-  if (s.includes("pull") || s.includes("подтягивания") || s.includes("підтягування") || s.includes("тяга")) {
-    return "pull_ups";
-  }
-  if (s.includes("bicep") || s.includes("бицепс") || s.includes("біцепс")) return "biceps_curl";
-  if (s.includes("squat") || s.includes("присед") || s.includes("присідан")) return "squat";
-  if (s.includes("ohp") || s.includes("армей") || s.includes("армій") || s.includes("стоя") || s.includes("shoulder")) {
-    return "ohp";
-  }
-  return s;
 }
 
 function getBlockBadge(blockGroup?: string): string {
@@ -76,16 +64,43 @@ export function CoachPlanBuilder({ trainee }: CoachPlanBuilderProps) {
   );
 
   const latestWorkout = trainee.workoutHistory?.[0];
+  const latestMicrocycle = latestWorkout
+    ? Math.max(
+        1,
+        Math.min(
+          4,
+          Number(latestWorkout.microcycle) ||
+            Math.ceil((Number(latestWorkout.workoutNumber) || 1) / 9)
+        )
+      )
+    : 1;
+
   const latestFactsByEx = useMemo(() => {
-    const map = new Map<string, { weight: number; reps: number; setsCount: number }>();
+    const map = new Map<
+      string,
+      {
+        weight: number;
+        reps: number;
+        setsCount: number;
+        sets?: Array<{ actualWeight?: number; targetWeight?: number }>;
+      }
+    >();
     if (!latestWorkout?.exercises) return map;
     for (const ex of latestWorkout.exercises) {
-      const maybeWithId = ex as { exerciseId?: string; name: string; weight: number; reps: number; setsCount: number };
-      const key = canonicalExKey(maybeWithId.exerciseId || maybeWithId.name);
+      const maybeWithId = ex as {
+        exerciseId?: string;
+        name: string;
+        weight: number;
+        reps: number;
+        setsCount: number;
+        sets?: Array<{ actualWeight?: number; targetWeight?: number }>;
+      };
+      const key = resolveCanonicalExerciseKey(maybeWithId.exerciseId || maybeWithId.name);
       map.set(key, {
         weight: Number(maybeWithId.weight) || 0,
         reps: Number(maybeWithId.reps) || 10,
         setsCount: Number(maybeWithId.setsCount) || 4,
+        sets: Array.isArray(maybeWithId.sets) ? maybeWithId.sets : undefined,
       });
     }
     return map;
@@ -108,7 +123,27 @@ export function CoachPlanBuilder({ trainee }: CoachPlanBuilderProps) {
         2.5
       );
       const fact = useLatestHistory ? latestFactsByEx.get(def.id) : undefined;
-      const startWeight = fact && fact.weight > 0 ? fact.weight : formulaWeight;
+      const startWeight =
+        fact && fact.weight > 0
+          ? computeCarryForwardWeight(fact.weight, latestMicrocycle, mkc, 2.5)
+          : formulaWeight;
+
+      const sets = Array.from({ length: defaultSets }, (_, i) => {
+        const rawSetWeight =
+          fact && fact.sets?.[i]
+            ? Number(fact.sets[i].actualWeight ?? fact.sets[i].targetWeight ?? fact.weight) ||
+              fact.weight
+            : 0;
+        const setWeight =
+          rawSetWeight > 0
+            ? computeCarryForwardWeight(rawSetWeight, latestMicrocycle, mkc, 2.5)
+            : startWeight;
+        return {
+          setNumber: i + 1,
+          targetWeight: setWeight,
+          targetReps: defaultReps,
+        };
+      });
 
       return {
         exerciseId: def.id,
@@ -117,14 +152,10 @@ export function CoachPlanBuilder({ trainee }: CoachPlanBuilderProps) {
         supersetId: def.blockGroup,
         supersetLabel: getBlockBadge(def.blockGroup),
         setsCount: defaultSets,
-        targetWeight: startWeight,
+        targetWeight: sets[0]?.targetWeight ?? startWeight,
         targetReps: defaultReps,
         note: "",
-        sets: Array.from({ length: defaultSets }, (_, i) => ({
-          setNumber: i + 1,
-          targetWeight: startWeight,
-          targetReps: defaultReps,
-        })),
+        sets,
       };
     });
   };
@@ -536,7 +567,7 @@ export function CoachPlanBuilder({ trainee }: CoachPlanBuilderProps) {
 
       <div className="space-y-2.5">
         {exercises.map((ex, idx) => {
-          const exKey = canonicalExKey(ex.exerciseId || ex.name);
+          const exKey = resolveCanonicalExerciseKey(ex.exerciseId || ex.name);
           const lastFact = latestFactsByEx.get(exKey);
           const isSetExpanded = Boolean(expandedPerSet[ex.exerciseId]);
           const isMain = ex.category === "main";
