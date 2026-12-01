@@ -20,6 +20,9 @@ interface SettingsState extends AppSettings {
   unlinkTelegramAccount: () => void;
   setUserRole: (role: UserRole) => void;
   setLocalResetAt: (ts: number) => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
+  setNotificationTime: (time: string) => void;
+  setNotificationTimeMode: (mode: "auto" | "manual") => void;
   resetSettings: () => void;
 }
 
@@ -40,6 +43,9 @@ const defaultSettings: AppSettings = {
   linkedTelegramUser: null,
   userRole: "guest",
   localResetAt: undefined,
+  notificationsEnabled: true,
+  notificationTime: "19:00",
+  notificationTimeMode: "auto",
 };
 
 export const useSettingsStore = create<SettingsState>()(
@@ -72,6 +78,9 @@ export const useSettingsStore = create<SettingsState>()(
         }),
       setUserRole: (userRole) => set({ userRole }),
       setLocalResetAt: (localResetAt) => set({ localResetAt }),
+      setNotificationsEnabled: (notificationsEnabled) => set({ notificationsEnabled }),
+      setNotificationTime: (notificationTime) => set({ notificationTime }),
+      setNotificationTimeMode: (notificationTimeMode) => set({ notificationTimeMode }),
       resetSettings: () => set(defaultSettings),
     }),
     {

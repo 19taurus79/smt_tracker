@@ -24,6 +24,8 @@ import {
   ArrowRightLeft,
   Cloud,
   RefreshCw,
+  Bell,
+  Clock,
 } from "lucide-react";
 import { MASTER_COACH_USERNAME, isCoachAccount } from "@/lib/auth/roles";
 import { useWorkoutStore } from "@/lib/store/useWorkoutStore";
@@ -34,6 +36,10 @@ import { soundPlayer } from "@/lib/audio/sound";
 import { triggerHaptic, isTelegramWebApp } from "@/lib/tma/telegram";
 import { syncAllStoresWithCloud, isCloudStorageAvailable } from "@/lib/tma/cloudStorage";
 import { useSyncStatusStore } from "@/lib/tma/reconcile";
+import {
+  calculateAverageWorkoutTime,
+  syncNotificationSettingsToServer,
+} from "@/lib/tma/notifications";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -76,6 +82,12 @@ export default function SettingsPage() {
     linkTelegramAccount,
     unlinkTelegramAccount,
     userRole,
+    notificationsEnabled = true,
+    setNotificationsEnabled,
+    notificationTime,
+    setNotificationTime,
+    notificationTimeMode = "auto",
+    setNotificationTimeMode,
   } = useSettingsStore();
 
   const {
@@ -941,6 +953,138 @@ export default function SettingsPage() {
           </div>
         </div>
       </Card>
+
+      {/* 5.2. Bot Notifications */}
+      {(() => {
+        const autoAvgTime = calculateAverageWorkoutTime(workouts);
+        const effectiveTime =
+          notificationTimeMode === "manual" && notificationTime
+            ? notificationTime
+            : autoAvgTime;
+
+        const persistNotificationPrefs = (next: {
+          enabled?: boolean;
+          timeMode?: "auto" | "manual";
+          preferredTime?: string;
+        }) => {
+          const enabled = next.enabled ?? notificationsEnabled;
+          const timeMode = next.timeMode ?? notificationTimeMode;
+          const preferredTime =
+            next.preferredTime ?? (timeMode === "auto" ? autoAvgTime : effectiveTime);
+          void syncNotificationSettingsToServer({
+            enabled,
+            timeMode,
+            preferredTime,
+            language,
+          });
+        };
+
+        return (
+          <Card className="border-white/10 bg-slate-900/60 p-4 sm:p-5 space-y-4">
+            <CardTitle className="text-sm sm:text-base flex items-center gap-2">
+              <Bell className="h-4 w-4 text-amber-400" />
+              <span>{t.settings.botNotifications}</span>
+            </CardTitle>
+
+            <div className="space-y-3 divide-y divide-white/5">
+              {/* Enable / Disable Toggle */}
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="h-9 w-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0 text-amber-400">
+                    <Bell className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-xs sm:text-sm font-semibold text-white block truncate">
+                      {t.settings.botNotificationsToggle}
+                    </span>
+                    <span className="text-[11px] text-slate-400 block leading-tight">
+                      {t.settings.botNotificationsDesc}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={notificationsEnabled}
+                  onClick={() => {
+                    const nextEnabled = !notificationsEnabled;
+                    setNotificationsEnabled(nextEnabled);
+                    triggerHaptic("selection");
+                    persistNotificationPrefs({ enabled: nextEnabled });
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    notificationsEnabled
+                      ? "bg-emerald-500 shadow-md shadow-emerald-500/30"
+                      : "bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                      notificationsEnabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Notification Time Picker */}
+              {notificationsEnabled && (
+                <div className="flex items-center justify-between gap-3 pt-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-9 w-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0 text-sky-400">
+                      <Clock className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs sm:text-sm font-semibold text-white block truncate">
+                        {t.settings.notificationTimeLabel}
+                      </span>
+                      <span className="text-[11px] text-slate-400 block leading-tight">
+                        {notificationTimeMode === "auto"
+                          ? `${t.settings.notificationTimeAutoDesc}: ${autoAvgTime}`
+                          : t.settings.notificationTimeManualDesc}
+                      </span>
+                      {notificationTimeMode === "manual" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotificationTimeMode("auto");
+                            setNotificationTime(autoAvgTime);
+                            triggerHaptic("selection");
+                            persistNotificationPrefs({
+                              timeMode: "auto",
+                              preferredTime: autoAvgTime,
+                            });
+                          }}
+                          className="mt-1 text-[11px] font-medium text-sky-400 hover:text-sky-300 underline underline-offset-2"
+                        >
+                          {t.settings.notificationResetAuto} ({autoAvgTime})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <input
+                    type="time"
+                    value={effectiveTime}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      setNotificationTimeMode("manual");
+                      setNotificationTime(val);
+                      triggerHaptic("selection");
+                      persistNotificationPrefs({
+                        timeMode: "manual",
+                        preferredTime: val,
+                      });
+                    }}
+                    className="h-9 rounded-lg border border-white/15 bg-slate-800/80 px-2.5 text-xs sm:text-sm font-semibold text-white focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* 5.5. Telegram CloudStorage Cross-Device Sync */}
       <Card className="border-cyan-500/30 bg-gradient-to-br from-cyan-950/25 via-slate-900/60 to-slate-900/60 p-4 sm:p-5 space-y-3 shadow-lg shadow-cyan-500/5">

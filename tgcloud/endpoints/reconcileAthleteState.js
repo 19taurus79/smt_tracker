@@ -2,11 +2,13 @@ import { api, db } from 'sdk';
 import { and, desc, eq, ne } from 'sdk/db';
 import {
   bodyMeasurements,
+  notificationSettings,
   trainees,
   userStates,
   workoutLogs,
   workoutRecommendations,
 } from '../schema.js';
+import { computeAverageWorkoutTime, DEFAULT_TIMEZONE_OFFSET_MINUTES } from '../lib/notifications.js';
 import { requireAuth, isCoachUser } from '../lib/auth.js';
 import { COACH_CHAT_ID_NUM, COACH_CHAT_ID_STR } from '../lib/constants.js';
 import { escapeHtml } from '../lib/html.js';
@@ -372,6 +374,15 @@ export default withErrorGuard(
       .orderBy(workoutRecommendations.workoutNumber)
       .all();
 
+    const notifRow = await db
+      .select()
+      .from(notificationSettings)
+      .where(eq(notificationSettings.traineeTelegramId, userId))
+      .get();
+
+    const tzOffset = notifRow?.timezoneOffsetMinutes ?? DEFAULT_TIMEZONE_OFFSET_MINUTES;
+    const averageWorkoutTime = computeAverageWorkoutTime(logRows, tzOffset);
+
     const snapshot = formatServerSnapshot({
       trainee: traineeRow,
       logs: logRows,
@@ -385,6 +396,20 @@ export default withErrorGuard(
       syncedWorkoutsCount: syncedWorkouts.length,
       syncedMeasurementsCount: syncedMeasurements.length,
       updatedUserState,
+      notificationSettings: notifRow
+        ? {
+            enabled: Boolean(notifRow.enabled),
+            timeMode: notifRow.timeMode || 'auto',
+            preferredTime:
+              notifRow.timeMode === 'auto' ? averageWorkoutTime : notifRow.preferredTime || averageWorkoutTime,
+            averageWorkoutTime,
+          }
+        : {
+            enabled: true,
+            timeMode: 'auto',
+            preferredTime: averageWorkoutTime,
+            averageWorkoutTime,
+          },
       ...snapshot,
     };
   }

@@ -41,4 +41,7 @@ export interface AppSettings {
   linkedTelegramUser?: LinkedTelegramAccount | null;
   userRole?: UserRole;
   localResetAt?: number;
+  notificationsEnabled?: boolean;
+  notificationTime?: string;
+  notificationTimeMode?: "auto" | "manual";
 }

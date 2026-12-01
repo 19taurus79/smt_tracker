@@ -224,6 +224,13 @@ export interface TranslationDict {
     genderFemale: string;
     userAge: string;
     testSound: string;
+    botNotifications: string;
+    botNotificationsToggle: string;
+    botNotificationsDesc: string;
+    notificationTimeLabel: string;
+    notificationTimeAutoDesc: string;
+    notificationTimeManualDesc: string;
+    notificationResetAuto: string;
     soundTestSuccess: string;
     backupAndData: string;
     backupDesc: string;

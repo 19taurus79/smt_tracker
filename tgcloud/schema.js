@@ -1,4 +1,4 @@
-import { table, integer, text, real, index } from 'sdk/db';
+import { table, integer, text, real, boolean, index } from 'sdk/db';
 
 /**
  * Trainees roster table (SQLite)
@@ -136,5 +136,46 @@ export const errorLogs = table(
   },
   (t) => ({
     fingerprintIdx: index('idx_error_logs_fp_created').on(t.fingerprint, t.createdAt),
+  })
+);
+
+/**
+ * Athlete bot notification preferences
+ */
+export const notificationSettings = table(
+  'notification_settings',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    traineeTelegramId: integer('trainee_telegram_id').notNull().unique(),
+    enabled: boolean('enabled').default(true).notNull(),
+    timeMode: text('time_mode').default('auto').notNull(), // 'auto' | 'manual'
+    preferredTime: text('preferred_time').default('19:00').notNull(), // 'HH:MM' local time
+    timezoneOffsetMinutes: integer('timezone_offset_minutes').default(-120).notNull(),
+    measurementIntervalDays: integer('measurement_interval_days').default(14).notNull(),
+    language: text('language').default('uk').notNull(),
+    lastMeasurementReminderAt: integer('last_measurement_reminder_at'),
+    updatedAt: integer('updated_at').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => ({
+    tgIdx: index('idx_notif_settings_tg').on(t.traineeTelegramId),
+  })
+);
+
+/**
+ * Notification delivery history & deduplication log
+ */
+export const notificationLogs = table(
+  'notification_logs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    traineeTelegramId: integer('trainee_telegram_id').notNull(),
+    type: text('type').notNull(), // 'measurement_reminder', etc.
+    status: text('status').default('sent').notNull(), // 'sent' | 'failed' | 'blocked'
+    errorMessage: text('error_message'),
+    sentAt: integer('sent_at').notNull(),
+  },
+  (t) => ({
+    traineeTypeIdx: index('idx_notif_logs_tg_type').on(t.traineeTelegramId, t.type, t.sentAt),
   })
 );

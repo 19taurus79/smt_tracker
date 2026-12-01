@@ -103,6 +103,12 @@ interface ReconcilePullResponse {
   userState?: CompactSyncPayload | null;
   userStateUpdatedAtMs?: number;
   recommendations?: WorkoutRecommendation[];
+  notificationSettings?: {
+    enabled: boolean;
+    timeMode: "auto" | "manual";
+    preferredTime: string;
+    averageWorkoutTime: string;
+  };
   syncedWorkoutsCount?: number;
   syncedMeasurementsCount?: number;
 }
@@ -315,6 +321,16 @@ export async function reconcileAthleteData(options?: {
         const { useRecommendationStore } = await import("@/lib/store/useRecommendationStore");
         useRecommendationStore.getState().setRecommendations(serverRecs);
       } catch {}
+
+      if (serverSnapshot?.notificationSettings) {
+        const ns = serverSnapshot.notificationSettings;
+        const currentSettings = useSettingsStore.getState();
+        currentSettings.setNotificationsEnabled(Boolean(ns.enabled));
+        currentSettings.setNotificationTimeMode(ns.timeMode === "manual" ? "manual" : "auto");
+        if (ns.preferredTime) {
+          currentSettings.setNotificationTime(ns.preferredTime);
+        }
+      }
 
       const workoutState = useWorkoutStore.getState();
       const bodyState = useBodyStore.getState();

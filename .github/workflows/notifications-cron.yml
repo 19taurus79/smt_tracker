@@ -1,0 +1,33 @@
+name: Bot Notifications Cron
+
+on:
+  schedule:
+    # Run every hour at minute 0 (UTC)
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+jobs:
+  dispatch-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Restore tgcloud credentials
+        env:
+          TGCLOUD_CREDENTIALS: ${{ secrets.TGCLOUD_CREDENTIALS }}
+        run: |
+          if [ -z "$TGCLOUD_CREDENTIALS" ]; then
+            echo "Missing TGCLOUD_CREDENTIALS secret"
+            exit 1
+          fi
+          mkdir -p .tgcloud
+          printf '%s' "$TGCLOUD_CREDENTIALS" > .tgcloud/credentials
+
+      - name: Dispatch due bot reminders
+        run: npx @tgcloud/cli run endpoints/dispatchReminders '{}'
