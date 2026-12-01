@@ -471,12 +471,69 @@ export function initCloudSync(): void {
 
 const TRANSFER_META_KEY = "smt_tr_meta";
 const TRANSFER_CHUNK_PREFIX = "smt_tr_";
-const CHUNK_CHAR_SIZE = 3400;
+const CHUNK_BYTE_LIMIT = 3500;
+
+interface CompactTransferV3 {
+  v: 3;
+  updatedAt: number;
+  telegramId: string;
+  oneRepMaxes: Record<string, number>;
+  weightStep: number;
+  dict: Array<[string, string]>;
+  completed: Array<{
+    n: number;
+    cAt?: string;
+    sAt?: string;
+    dur?: number;
+    ton?: number;
+    pow?: number;
+    notes?: string;
+    s: Array<[number, number, number | null, number | null]>;
+  }>;
+  measurements?: BodyMeasurement[];
+  settings?: Partial<AppSettings>;
+}
+
+function splitIntoUtf8Chunks(input: string, maxBytes = CHUNK_BYTE_LIMIT): string[] {
+  const encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+  if (!encoder) {
+    const chunks: string[] = [];
+    for (let i = 0; i < input.length; i += 2000) {
+      chunks.push(input.slice(i, i + 2000));
+    }
+    return chunks;
+  }
+
+  const chunks: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+
+  for (const ch of input) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxBytes && current.length > 0) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function cloudSet(
   cloud: TelegramCloudStorageApi,
   key: string,
-  value: string
+  value: string,
+  timeoutMs = 4500
 ): Promise<boolean> {
   return withTimeout(
     new Promise<boolean>((resolve) => {
@@ -488,9 +545,20 @@ function cloudSet(
         resolve(false);
       }
     }),
-    2500,
+    timeoutMs,
     false
   );
+}
+
+async function cloudSetWithRetry(
+  cloud: TelegramCloudStorageApi,
+  key: string,
+  value: string
+): Promise<boolean> {
+  const first = await cloudSet(cloud, key, value, 4500);
+  if (first) return true;
+  await sleepMs(600);
+  return cloudSet(cloud, key, value, 4500);
 }
 
 function cloudGetItems(
@@ -548,20 +616,56 @@ export async function saveChunkedTransferToTelegramCloud(
     return { ok: false, workoutsCount, chunks: 0, reason: "no_completed_workouts", host };
   }
 
-  const raw = JSON.stringify(payload);
-  const chunks: string[] = [];
-  for (let i = 0; i < raw.length; i += CHUNK_CHAR_SIZE) {
-    chunks.push(raw.slice(i, i + CHUNK_CHAR_SIZE));
-  }
+  // Dictionary-encode (sId, eId) pairs so 17+ workouts fit into 2-3 chunks (<10 KB)
+  const dict: Array<[string, string]> = [];
+  const dictIndex = new Map<string, number>();
+  const compactCompleted: CompactTransferV3["completed"] = payload.completed.map((w) => ({
+    n: w.n,
+    cAt: w.cAt,
+    sAt: w.sAt,
+    dur: w.dur,
+    ton: w.ton,
+    pow: w.pow,
+    notes: w.notes,
+    s: w.sets.map((st) => {
+      const k = `${st.sId}|${st.eId}`;
+      let idx = dictIndex.get(k);
+      if (idx === undefined) {
+        idx = dict.length;
+        dictIndex.set(k, idx);
+        dict.push([st.sId, st.eId]);
+      }
+      return [idx, st.num, st.w ?? null, st.r ?? null];
+    }),
+  }));
+
+  const v3Payload: CompactTransferV3 = {
+    v: 3,
+    updatedAt: payload.updatedAt,
+    telegramId: payload.telegramId,
+    oneRepMaxes: payload.oneRepMaxes,
+    weightStep: payload.weightStep,
+    dict,
+    completed: compactCompleted,
+    measurements: payload.measurements,
+    settings: payload.settings,
+  };
+
+  const raw = JSON.stringify(v3Payload);
+  const chunks = splitIntoUtf8Chunks(raw, CHUNK_BYTE_LIMIT);
 
   for (let i = 0; i < chunks.length; i++) {
-    const saved = await cloudSet(cloud, `${TRANSFER_CHUNK_PREFIX}${i}`, chunks[i]);
+    const saved = await cloudSetWithRetry(cloud, `${TRANSFER_CHUNK_PREFIX}${i}`, chunks[i]);
     if (!saved) {
       return { ok: false, workoutsCount, chunks: i, reason: `chunk_${i}_write_failed`, host };
     }
+    if (i < chunks.length - 1) {
+      await sleepMs(180);
+    }
   }
 
-  const metaSaved = await cloudSet(
+  await sleepMs(180);
+  const metaSaved = await cloudSetWithRetry(
     cloud,
     TRANSFER_META_KEY,
     JSON.stringify({
@@ -643,11 +747,46 @@ export async function restoreChunkedTransferFromTelegramCloud(): Promise<{
   }
 
   try {
-    const parsed = JSON.parse(joined) as CompactSyncPayload;
-    const cloudCount = Array.isArray(parsed?.completed) ? parsed.completed.length : 0;
+    const rawParsed = JSON.parse(joined) as CompactSyncPayload | CompactTransferV3;
+    let expanded: CompactSyncPayload;
+    if (rawParsed.v === 3 && "dict" in rawParsed && Array.isArray(rawParsed.dict)) {
+      const dict = rawParsed.dict;
+      expanded = {
+        v: 2,
+        updatedAt: rawParsed.updatedAt,
+        telegramId: rawParsed.telegramId,
+        oneRepMaxes: rawParsed.oneRepMaxes,
+        weightStep: rawParsed.weightStep,
+        completed: (rawParsed.completed || []).map((w) => ({
+          n: w.n,
+          cAt: w.cAt,
+          sAt: w.sAt,
+          dur: w.dur,
+          ton: w.ton,
+          pow: w.pow,
+          notes: w.notes,
+          sets: (w.s || []).map((tuple) => {
+            const pair = dict[tuple[0]] || ["", ""];
+            return {
+              sId: pair[0],
+              eId: pair[1],
+              num: tuple[1],
+              w: tuple[2] ?? undefined,
+              r: tuple[3] ?? undefined,
+            };
+          }),
+        })),
+        measurements: rawParsed.measurements,
+        settings: rawParsed.settings,
+      };
+    } else {
+      expanded = rawParsed as CompactSyncPayload;
+    }
+
+    const cloudCount = Array.isArray(expanded?.completed) ? expanded.completed.length : 0;
 
     if (cloudCount >= localCount && cloudCount > 0) {
-      applyCompactPayload(parsed);
+      applyCompactPayload(expanded);
       await Promise.all([
         cloudRemove(cloud, TRANSFER_META_KEY),
         ...chunkKeys.map((k) => cloudRemove(cloud, k)),
