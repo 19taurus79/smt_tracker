@@ -110,14 +110,29 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
 
     void bootstrap();
 
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleResumeReconcile = (trigger: "visibility" | "focus") => {
+      if (resumeTimer) clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        if (!cancelled && document.visibilityState === "visible") {
+          void reconcileAthleteData({ trigger });
+        }
+      }, 700);
+    };
+
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        void reconcileAthleteData({ trigger: "visibility" });
+        scheduleResumeReconcile("visibility");
+      } else if (resumeTimer) {
+        clearTimeout(resumeTimer);
+        resumeTimer = null;
       }
     };
 
     const handleFocus = () => {
-      void reconcileAthleteData({ trigger: "focus" });
+      scheduleResumeReconcile("focus");
     };
 
     const handleOnline = () => {
@@ -131,6 +146,7 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
+      if (resumeTimer) clearTimeout(resumeTimer);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleFocus);
       window.removeEventListener("online", handleOnline);

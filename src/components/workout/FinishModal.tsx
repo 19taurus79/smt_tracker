@@ -254,13 +254,6 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
         currentWorkout.id
       );
 
-      // Instantly push to Telegram CloudStorage & Server so desktop updates immediately
-      if (typeof window !== "undefined") {
-        setTimeout(() => {
-          void syncAllStoresWithCloud({ forceUpload: true });
-        }, 50);
-      }
-
       const exercisesSummary = currentWorkout.supersets.flatMap((ss) =>
         ss.exercises.map((ex) => {
           const doneSets = ex.sets.filter((s) => s.completed);
@@ -332,6 +325,11 @@ export function FinishModal({ open, onOpenChange, onFinished, workoutId }: Finis
       } catch (err) {
         console.error("Direct coach send failed:", err);
         reportSent = false;
+      }
+
+      // Sync cloud & userState AFTER saveWorkout completes to avoid racing with reconcile
+      if (typeof window !== "undefined") {
+        void syncAllStoresWithCloud({ forceUpload: true });
       }
 
       onOpenChange(false);

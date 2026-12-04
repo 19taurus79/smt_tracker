@@ -25,6 +25,7 @@ import {
   getTelegramInitData,
   getTelegramUser,
   isTelegramWebApp,
+  ServerlessTransportError,
 } from "@/lib/tma/telegram";
 import { flushPendingErrors, reportError } from "@/lib/errors/errorService";
 
@@ -150,7 +151,7 @@ function buildExercisesSignature(list: SyncWorkoutExerciseItem[]): string {
             )
             .join(",")
         : "";
-      return `${ex.name || ""}:${Number(ex.weight || 0)}x${Number(ex.reps || 0)}:${Number(ex.setsCount || 0)}:${setsSig}`;
+      return `${ex.exerciseId || ex.name || ""}:${Number(ex.weight || 0)}x${Number(ex.reps || 0)}:${Number(ex.setsCount || 0)}:${setsSig}`;
     })
     .join("|");
 }
@@ -300,12 +301,29 @@ export async function reconcileAthleteData(options?: {
 
     try {
       await flushOfflineQueue();
-      await flushPendingErrors();
+      void flushPendingErrors();
 
-      const serverSnapshot = await callTelegramServerless<ReconcilePullResponse>(
-        "reconcileAthleteState",
-        { action: "pull" }
-      );
+      let serverSnapshot: ReconcilePullResponse;
+      try {
+        serverSnapshot = await callTelegramServerless<ReconcilePullResponse>(
+          "reconcileAthleteState",
+          { action: "pull" },
+          { timeoutMs: 15000, silentErrorReport: true }
+        );
+      } catch (pullErr: unknown) {
+        const isTransient =
+          pullErr instanceof ServerlessTransportError &&
+          (pullErr.code === "TIMEOUT" || pullErr.code === "NETWORK_ERROR");
+        if (!isTransient || (typeof navigator !== "undefined" && !navigator.onLine)) {
+          throw pullErr;
+        }
+        await new Promise((r) => setTimeout(r, 800));
+        serverSnapshot = await callTelegramServerless<ReconcilePullResponse>(
+          "reconcileAthleteState",
+          { action: "pull" },
+          { timeoutMs: 18000, silentErrorReport: true }
+        );
+      }
 
       const serverWorkouts = Array.isArray(serverSnapshot?.workouts)
         ? serverSnapshot.workouts
@@ -549,7 +567,8 @@ export async function reconcileAthleteData(options?: {
               profile: idx === 0 ? profilePayload : undefined,
               userState: isLastChunk && shouldPushUserState ? compactState : undefined,
               transferMeta: isLastChunk ? options?.transferMeta : undefined,
-            }
+            },
+            { silentErrorReport: true }
           );
 
           reconciledWorkouts += Number(pushRes?.syncedWorkoutsCount ?? chunkWorkouts.length);
