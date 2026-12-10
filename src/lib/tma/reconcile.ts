@@ -620,21 +620,31 @@ export async function reconcileAthleteData(options?: {
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Помилка звірки даних";
+      const trigger = options?.trigger || "unknown";
+      const isTransientTransport =
+        err instanceof ServerlessTransportError &&
+        (err.code === "NETWORK_ERROR" || err.code === "TIMEOUT" || err.code === "OFFLINE");
+      const isBackgroundResume = trigger === "visibility" || trigger === "focus";
+      const isPageHidden =
+        typeof document !== "undefined" && document.visibilityState !== "visible";
+
       syncStore.setSyncStatus({
         status: "error",
         lastError: msg,
         pendingQueueCount: getOfflineQueue().length,
       });
 
-      void reportError({
-        source: "client_sync",
-        severity: "error",
-        code: "RECONCILE_FAILED",
-        message: msg,
-        error: err,
-        endpoint: "reconcileAthleteState",
-        context: { trigger: options?.trigger || "unknown" },
-      });
+      if (!(isTransientTransport && (isBackgroundResume || isPageHidden))) {
+        void reportError({
+          source: "client_sync",
+          severity: "error",
+          code: "RECONCILE_FAILED",
+          message: msg,
+          error: err,
+          endpoint: "reconcileAthleteState",
+          context: { trigger },
+        });
+      }
 
       return {
         ok: false,

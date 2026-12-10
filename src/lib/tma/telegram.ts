@@ -281,16 +281,30 @@ export async function rawServerlessCall<T = Record<string, unknown>>(
               shape.code === 401 ||
               errType === "UNAUTHORIZED" ||
               /401|unauthorized/i.test(rawMsg);
+            const isNetwork =
+              errType === "NETWORK_ERROR" ||
+              /network error|load failed|failed to fetch|networkerror|fetch failed|network request failed/i.test(
+                rawMsg
+              );
+            const code: TransportErrorCode = isAuth
+              ? "AUTH_REQUIRED"
+              : errType === "ENDPOINT_ERROR"
+              ? "ENDPOINT_ERROR"
+              : isNetwork
+              ? "NETWORK_ERROR"
+              : "SERVER_ERROR";
 
             reject(
               new ServerlessTransportError(errMsg, {
-                code: isAuth
-                  ? "AUTH_REQUIRED"
-                  : errType === "ENDPOINT_ERROR"
-                  ? "ENDPOINT_ERROR"
-                  : "SERVER_ERROR",
+                code,
                 endpoint,
-                status: isAuth ? 401 : errType === "ENDPOINT_ERROR" ? 400 : 500,
+                status: isAuth
+                  ? 401
+                  : errType === "ENDPOINT_ERROR"
+                  ? 400
+                  : isNetwork
+                  ? 0
+                  : 500,
                 parameters: shape.parameters,
               })
             );
